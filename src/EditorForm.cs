@@ -23,7 +23,6 @@ namespace Chords {
         Button _save;
         Button _cancel;
         Label _status;
-        Label _version;
 
         public Config Result;
         public bool Saved;
@@ -58,8 +57,8 @@ namespace Chords {
             AutoScaleMode = AutoScaleMode.Font;
             AutoScaleDimensions = new SizeF(7F, 15F);
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(780, 482);
-            MinimumSize = new Size(620, 402);
+            ClientSize = new Size(780, 460);
+            MinimumSize = new Size(620, 380);
             MaximizeBox = false;
             MinimizeBox = true;
             ShowInTaskbar = true;
@@ -159,20 +158,11 @@ namespace Chords {
             _cancel.DialogResult = DialogResult.Cancel;
             _cancel.Click += OnCancelClick;
 
-            // Which build this is: "Chords v0.0.1" (the same string the exe's version resource carries).
-            _version = new Label();
-            _version.Text = "Chords " + AppVersion.Display;
-            _version.Font = new Font("Segoe UI", 8F);
-            _version.ForeColor = SystemColors.GrayText;
-            _version.AutoSize = true;
-            _version.Location = new Point(12, 452);
-            _version.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-
             AcceptButton = _save;
             CancelButton = _cancel;
 
             Controls.AddRange(new Control[] {
-                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _version, _save, _cancel
+                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _save, _cancel
             });
         }
 

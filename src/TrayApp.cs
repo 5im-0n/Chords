@@ -40,11 +40,6 @@ namespace Chords {
             menu.Items.Add(_miStartup);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miClose);
-            // Which build is running, greyed out at the bottom of the menu.
-            ToolStripMenuItem miVersion = new ToolStripMenuItem("Chords " + AppVersion.Display);
-            miVersion.Enabled = false;
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(miVersion);
             menu.Opening += delegate { _miStartup.Checked = Autostart.IsEnabled(); };
 
             // Edits made in the external editor are picked up without a restart.
