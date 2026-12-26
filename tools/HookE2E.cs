@@ -28,6 +28,8 @@ static class HookE2E {
     [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadKeyboardLayout(string pwszKLID, uint flags);
     [DllImport("user32.dll")] static extern IntPtr ActivateKeyboardLayout(IntPtr hkl, uint flags);
+    [DllImport("user32.dll")] static extern bool UnloadKeyboardLayout(IntPtr hkl);
+    [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint idThread);
 
     static int _failures;
 
@@ -101,6 +103,40 @@ static class HookE2E {
             Thread.Sleep(20);
         }
         return elapsed;
+    }
+
+    /// <summary>
+    /// Waits until this thread's keyboard layout has stopped changing and returns it. Needed because
+    /// Ctrl+Shift (held down by the hotkey checks above) is also Windows' shortcut for cycling between
+    /// the installed keyboard layouts, and the layout switch it triggers is applied a little after the
+    /// modifiers are released — possibly after we already activated our own layout.
+    /// </summary>
+    static IntPtr SettleLayout(int quietMs) {
+        IntPtr layout = GetKeyboardLayout(0);
+        int quietSince = Environment.TickCount;
+        while (Environment.TickCount - quietSince < quietMs) {
+            Pump(25);
+            IntPtr now = GetKeyboardLayout(0);
+            if (now != layout) {
+                layout = now;
+                quietSince = Environment.TickCount;
+            }
+        }
+        return layout;
+    }
+
+    /// <summary>Makes <paramref name="hkl"/> the active layout of this thread and checks that it sticks.</summary>
+    static bool ActivateLayout(IntPtr hkl) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+            ActivateKeyboardLayout(hkl, 0);
+            bool stuck = true;
+            for (int i = 0; i < 10; i++) {          // must stay put for ~250 ms
+                Pump(25);
+                if (GetKeyboardLayout(0) != hkl) { stuck = false; break; }
+            }
+            if (stuck) return true;
+        }
+        return GetKeyboardLayout(0) == hkl;
     }
 
     /// <summary>Writes a chords.json with the given (sequence, replacement) pairs into <paramref name="dir"/>.</summary>
@@ -301,11 +337,18 @@ static class HookE2E {
             // Switch this window's thread to US-International, where ` is a dead key for the
             // grave accent, then type ` + e. It must produce è. ToUnicodeEx inside the hook
             // runs with wFlags = 4 (no state change) so the pending dead key survives.
+            //
+            // Note that Ctrl+Shift (held during the hotkey checks above) is also Windows' shortcut
+            // for cycling the installed layouts (US and US-International are both layouts of
+            // English (United States)). Its switch can land after the modifiers are released, so
+            // first let the layout go quiet and then verify US-International really sticks —
+            // otherwise ` and e are typed on the plain US layout and give "`e" instead of "è".
             IntPtr usIntl = LoadKeyboardLayout("00020409", 0);
             if (usIntl == IntPtr.Zero) {
                 Console.WriteLine("SKIP  dead-key composition: the US-International layout is not installed");
             } else {
-                IntPtr previousLayout = ActivateKeyboardLayout(usIntl, 0);
+                IntPtr previousLayout = SettleLayout(400);
+                ActivateLayout(usIntl);
                 Pump(150);
                 string beforeDead = tb.Text;
                 TapVk(0xC0 /* VK_OEM_3: the ` ~ key, a dead key on US-International */);
@@ -325,6 +368,7 @@ static class HookE2E {
                     "text chord still fires on the US-International layout (got \"" + Show(got) + "\")");
 
                 ActivateKeyboardLayout(previousLayout, 0);   // put the thread's layout back
+                UnloadKeyboardLayout(usIntl);                // release the layout we loaded
                 Pump(150);
             }
         } catch (Exception ex) {
