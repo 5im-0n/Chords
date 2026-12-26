@@ -55,6 +55,24 @@ jobs:
             Write-Error "Chords.exe has no numeric FileVersion ('$($vi.FileVersion)')"
             exit 1
           }
+          # The tray icon, the window icon and the exe icon all come from the icon resource
+          # embedded by csc: the 32x32 image of assets\chords.ico must appear verbatim in the exe.
+          $ico = [IO.File]::ReadAllBytes('assets\chords.ico')
+          $exe = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes('bin\Chords.exe'))
+          $found = $false
+          for ($i = 0; $i -lt [BitConverter]::ToUInt16($ico, 4); $i++) {
+            $o = 6 + 16 * $i
+            if ($ico[$o] -ne 32) { continue }
+            $size = [BitConverter]::ToUInt32($ico, $o + 8)
+            $img = New-Object byte[] $size
+            [Array]::Copy($ico, [BitConverter]::ToUInt32($ico, $o + 12), $img, 0, $size)
+            if ($exe.Contains([Text.Encoding]::GetEncoding(28591).GetString($img))) { $found = $true; break }
+          }
+          if (-not $found) {
+            Write-Error 'bin\Chords.exe has no embedded icon (assets\chords.ico was not passed to csc)'
+            exit 1
+          }
+          Write-Host 'icon resource present'
 
       - name: Package release
         shell: pwsh

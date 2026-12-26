@@ -74,9 +74,11 @@ namespace Chords {
             if (_config.LoadError != null) {
                 MessageBox.Show(_config.LoadError, "Chords", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             } else if (_config.FirstRun) {
+                // ToolTipIcon.None: on Windows 10/11 the balloon is a toast that shows the NotifyIcon's
+                // icon (the Chords "C"); Info/Warning/Error would replace it with the generic glyph.
                 _icon.ShowBalloonTip(4000, "Chords is running",
                     "Right-click the icon in the notification area to edit chords, enable auto-start or close it.",
-                    ToolTipIcon.Info);
+                    ToolTipIcon.None);
             }
             if (hookError != null) {
                 MessageBox.Show("Chords could not install the keyboard hook and will not expand text.\r\n\r\n" + hookError,
@@ -226,8 +228,9 @@ namespace Chords {
                 if (_editor != null) _editor.ShowUpdate(MakeUpdatePrompt());
                 return;
             }
+            // None, not Info: the toast then shows the Chords icon rather than the standard info glyph.
             _icon.ShowBalloonTip(8000, "Chords " + rel.Tag + " is available",
-                "Click here to open the editor and update.", ToolTipIcon.Info);
+                "Click here to open the editor and update.", ToolTipIcon.None);
         }
 
         void StartUpdateInstall() {
