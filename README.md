@@ -1,0 +1,182 @@
+# Chords
+
+A tiny Windows tray utility that expands short triggers into text.
+
+You type `dd` then press **Tab** → the `dd` and the Tab disappear and the current date is typed in their place.
+You type `sals` then press **Enter** → `Saluti,` / `Simon` is pasted.
+
+Trigger keys (including the final `Tab` / `Enter` / `Space`) are swallowed by the app's global keyboard hook,
+so they never reach the focused window.
+
+- Single ~50 KB `Chords.exe`, .NET Framework 4.8.1 (present on every Windows 10/11), no installer, no dependencies.
+- Tray icon, right-click menu: **Edit chords…**, **Run at startup**, **Close**.
+- Full Unicode: emoji, accents, anything — short plain text is typed as Unicode keystrokes, everything else goes through the clipboard.
+
+---
+
+## Build
+
+```bat
+build.bat
+```
+
+Uses the C# compiler that ships with Windows: `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`.
+Output: `bin\Chords.exe` (icon and DPI-aware manifest are embedded from `assets\`).
+
+## Run
+
+Start `bin\Chords.exe`. It has no window — only a tray icon (double-click it to open the editor).
+Only one instance runs at a time.
+
+Right-click the tray icon:
+
+| Item | What it does |
+|---|---|
+| **Edit chords…** | Opens the chord editor. Expansion is paused while the editor is open. |
+| **Open config file** | Opens `%APPDATA%\Chords\chords.json` with whatever program is associated with `.json` files (created first if it was deleted). |
+| **Run at startup** | Toggles `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Chords` → `"<path>\Chords.exe"`. The tick reflects the real registry state. |
+| **Close** | Removes the tray icon, unhooks, exits. |
+
+The editor window shows the same icon as the tray. **Help** (or F1) opens a scrollable, **non-modal** window
+(owned by the editor, so it stays in front of it) explaining editing, sequence rules, terminators, replacement
+tokens, insert modes and the known limits. You can keep editing with it open; pressing Help/F1 again re-activates
+the same window rather than opening another, and closing the editor closes it.
+
+## Configuration
+
+`%APPDATA%\Chords\chords.json` — created with two examples on first run, UTF-8.
+
+```json
+{
+  "caseSensitive": false,
+  "chords": [
+    {
+      "sequence": "dd{tab}",
+      "replacement": "{date}"
+    },
+    {
+      "sequence": "sals{enter}",
+      "replacement": "Saluti,\r\nSimon"
+    }
+  ]
+}
+```
+
+Edited through **Edit chords…** (list on the left, sequence + multiline replacement + insert mode on the right).
+Saving applies immediately — no restart. You can also edit the file by hand (tray menu → **Open config file**):
+Chords polls the file once a second and applies a valid file as soon as it changes. While the editor is open
+the reload is deferred, and a file that fails to parse (for example a half-written save) is ignored until it is valid.
+
+The config folder defaults to `%APPDATA%\Chords`; the environment variable `CHORDS_CONFIG_DIR` overrides it
+(used by the end-to-end tests).
+
+### `sequence`
+
+The characters you type, followed by the key that commits the expansion:
+
+| Terminator | Key |
+|---|---|
+| `{tab}` | Tab |
+| `{enter}` (or `{return}`) | Enter |
+| `{space}` | Space |
+
+- The sequence needs at least one character before the terminator (`{tab}` alone is rejected).
+- `{space}` as a terminator means the space itself is swallowed too: `brb{space}` → `be right back`, no trailing space.
+- Spaces inside a sequence are fine: `hello world{enter}` works (the space is typed through and kept in the buffer).
+- `{{` and `}}` in the character part are literal braces.
+- Matching is case-insensitive unless `"caseSensitive": true`.
+- If two sequences could match, the longest one wins.
+- Duplicate sequences are rejected when saving.
+
+### `replacement`
+
+| Token | Result |
+|---|---|
+| `{date}` | today, short date format of the current culture (`26/12/2026`) |
+| `{date:yyyy-MM-dd}` | today in a custom .NET date/time format |
+| `{time}` / `{time:HH:mm}` | current time (short time / custom format) |
+| `{datetime}` / `{datetime:...}` | date + time (`g` by default) |
+| `{newline}` | line break |
+| `{tab}` | tab character |
+| `{clipboard}` | the text that was on the clipboard when the chord fired |
+| `{cursor}` | not text: marks where the caret should end up afterwards (best effort, see below) |
+| `{{` `}}` | literal `{` and `}` |
+| anything else | kept verbatim |
+
+Text after `{cursor}` is still inserted; the app then sends Left-arrow presses to move the caret back over it.
+It works for short trailing text (up to 200 characters); in some editors it is approximate.
+
+### `mode` (optional)
+
+| Value | Behaviour |
+|---|---|
+| `"auto"` (default) | type with Unicode keystrokes when the result is ≤ 40 characters, single line, no tabs and no emoji; otherwise use the clipboard |
+| `"type"` | always simulate keystrokes |
+| `"paste"` | always go through the clipboard |
+
+`"enabled": false` keeps a chord in the file without using it.
+
+---
+
+## How it works
+
+```
+WH_KEYBOARD_LL hook (UI thread)
+  ignore injected input, shortcuts (Ctrl/Alt/Win), CapsLock, dead keys
+  translate the key to a character with ToUnicodeEx on the foreground window's layout
+  append to a rolling buffer (reset on focus change, mouse click, arrows/Esc/Delete, 5 s idle)
+
+  on Tab / Enter / Space:  does the buffer end with a known trigger?
+      no  → pass the key through
+      yes → swallow the key (and its key-up), reset the buffer, queue a job
+
+worker thread (STA)
+  wait 20 ms → N × Backspace (SendInput) → wait 15 ms → replacement
+       type  : SendInput KEYEVENTF_UNICODE, one down/up pair per UTF-16 code unit
+       paste : snapshot clipboard → set text → Ctrl+V → wait 300 ms → restore clipboard
+  if {cursor}: Left arrows over the trailing text
+```
+
+Files:
+
+| File | Role |
+|---|---|
+| `src/Program.cs` | entry point, single-instance mutex, unhandled-exception safety net |
+| `src/TrayApp.cs` | `NotifyIcon` + context menu, wiring to editor/config |
+| `src/EditorForm.cs` | chord editor dialog (validation, duplicates, live list, Help button / F1) |
+| `src/HelpForm.cs` | scrollable help window reachable from the editor |
+| `src/AppIcon.cs` | single shared application icon (tray + windows) |
+| `src/Expander.cs` | hooks, key-to-character translation, rolling buffer, matcher, worker |
+| `src/TextEngine.cs` | `{token}` expansion, paste heuristic, text-element counting |
+| `src/Output.cs` | `SendInput` batches, clipboard snapshot/paste/restore, `IEmitter` |
+| `src/Config.cs` | chord model, sequence parsing, `chords.json` load/save |
+| `src/Json.cs` | small dependency-free JSON reader/writer |
+| `src/Native.cs` | Win32 P/Invoke declarations |
+| `src/Autostart.cs` | `HKCU\...\Run` value |
+| `assets/chords.ico`, `assets/app.manifest` | icon (generated by `tools/MakeIcon.cs`) and manifest |
+
+## Tests
+
+```bat
+test.bat     :: 131 headless checks: JSON, sequence parsing, {token} expansion, matcher, worker pipeline (no hooks, no real input)
+e2e.bat      :: real input: SendInput/clipboard against the harness' own text box, editor/help window smoke checks
+                (shared icon, no overlapping controls, modeless help), then a hook end-to-end run that also
+                verifies live config reload through CHORDS_CONFIG_DIR (the real config is never touched)
+```
+
+`e2e.bat` builds a `Chords-test.exe` with `/define:CHORDS_TEST` — that build *accepts* synthetic input, which is how
+the harness drives the real hook (`dd` + Tab → date, `sals` + Enter → pasted multiline text, unmatched keys pass through).
+The shipping build in `bin\Chords.exe` ignores injected input, so other automation tools cannot trigger it (and it cannot trigger itself).
+
+## Known limits
+
+- **Elevated windows are invisible to the hook.** If you type into an app running as Administrator and Chords is not elevated, nothing is expanded (and the trigger keys are not swallowed). Windows does not allow a non-elevated hook to see or block them. Run Chords elevated too if you need that — the startup entry would then need a scheduled task instead of the `Run` key.
+- **Clipboard-based replacements replace the clipboard briefly.** The previous content (all formats) is snapshotted and restored ~300 ms after the paste. If the clipboard is locked by another app, the expansion is skipped rather than typed wrongly. Slow applications may read the clipboard after the restore; if that happens force `"mode": "type"` for that chord.
+- **IME / CJK composition**: the hook sees raw keystrokes during composition, so triggers are not recognised while an IME is composing.
+- **Games and anti-cheat**: may ignore or block synthetic input.
+- **Dead keys** (accent composition) reset the buffer instead of being buffered.
+- Erasing the typed trigger relies on the focused app handling Backspace normally; aggressive autocomplete/autocorrect in the target app can interfere.
+
+## Uninstall
+
+Close Chords from the tray menu, untick **Run at startup** (or delete the `Chords` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), then delete `bin\Chords.exe` and, if you want a clean slate, `%APPDATA%\Chords`.

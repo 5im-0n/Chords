@@ -1,0 +1,482 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Threading;
+
+namespace Chords {
+    /// <summary>Records what the expander would emit instead of injecting it.</summary>
+    internal sealed class Capture : IEmitter {
+        readonly List<string> _log = new List<string>();
+        readonly ManualResetEventSlim _signal = new ManualResetEventSlim(false);
+        readonly object _lock = new object();
+
+        public void Backspaces(int count) { Add("bs:" + count); }
+        public void TypeUnicode(string text) { Add("type:" + text); _signal.Set(); }
+        public void PasteText(string text) { Add("paste:" + text); _signal.Set(); }
+        public void LeftArrows(int count) { Add("left:" + count); }
+
+        void Add(string s) {
+            lock (_lock) _log.Add(s);
+        }
+
+        public bool Wait(int ms) {
+            return _signal.Wait(ms);
+        }
+
+        public string Take() {
+            lock (_lock) {
+                string s = string.Join("|", _log.ToArray());
+                _log.Clear();
+                _signal.Reset();
+                return s;
+            }
+        }
+    }
+
+    /// <summary>Headless checks for the non-UI logic. Run with test.bat. Exit code 0 = all passed.</summary>
+    internal static class SelfTest {
+        static int _failures;
+        static int _checks;
+
+        static void Check(bool cond, string name) {
+            _checks++;
+            if (!cond) {
+                _failures++;
+                Console.WriteLine("FAIL  " + name);
+            }
+        }
+
+        static void Eq(string expected, string actual, string name) {
+            _checks++;
+            if (!string.Equals(expected, actual, StringComparison.Ordinal)) {
+                _failures++;
+                Console.WriteLine("FAIL  " + name);
+                Console.WriteLine("      expected: " + Show(expected));
+                Console.WriteLine("      actual:   " + Show(actual));
+            }
+        }
+
+        static string Show(string s) {
+            if (s == null) return "(null)";
+            StringBuilder sb = new StringBuilder("\"");
+            foreach (char c in s) {
+                if (c == '\r') sb.Append("\\r");
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\t') sb.Append("\\t");
+                else sb.Append(c);
+            }
+            return sb.Append("\"").ToString();
+        }
+
+        static int Main() {
+            TestJson();
+            TestSequenceParsing();
+            TestExpand();
+            TestNeedsPaste();
+            TestTailMatch();
+            TestConfigRoundTrip();
+            TestPipeline();
+
+            Console.WriteLine();
+            Console.WriteLine(_failures == 0
+                ? "All " + _checks + " checks passed."
+                : _failures + " of " + _checks + " checks FAILED.");
+            return _failures == 0 ? 0 : 1;
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestJson() {
+            object v = Json.Parse("{\"a\":1,\"b\":[true,null,\"x\\n\\u00e9\\ud83d\\ude00\"],\"c\":{\"d\":\"e\"}}");
+            Dictionary<string, object> root = v as Dictionary<string, object>;
+            Check(root != null, "json: root is an object");
+            if (root == null) return;
+
+            Check(root["a"] is double && (double)root["a"] == 1.0, "json: number");
+            List<object> b = root["b"] as List<object>;
+            Check(b != null && b.Count == 3, "json: array length");
+            if (b != null && b.Count == 3) {
+                Check(b[0] is bool && (bool)b[0], "json: true");
+                Check(b[1] == null, "json: null");
+                Eq("x\n\u00e9\U0001F600", (string)b[2], "json: escapes + surrogate pair");
+            }
+            Dictionary<string, object> c = root["c"] as Dictionary<string, object>;
+            Check(c != null && (string)c["d"] == "e", "json: nested object");
+
+            bool threw = false;
+            try { Json.Parse("{\"a\":}"); } catch (FormatException) { threw = true; }
+            Check(threw, "json: rejects malformed input");
+
+            threw = false;
+            try { Json.Parse("{\"a\":1} trailing"); } catch (FormatException) { threw = true; }
+            Check(threw, "json: rejects trailing garbage");
+
+            // round trip with unicode, emoji and control characters
+            Dictionary<string, object> o = new Dictionary<string, object>();
+            o["s"] = "Saluti,\r\nSimon\t\u00e8 \U0001F600 \"quoted\" \\slash";
+            o["n"] = false;
+            List<object> arr = new List<object>();
+            Dictionary<string, object> inner = new Dictionary<string, object>();
+            inner["k"] = "v";
+            arr.Add(inner);
+            o["list"] = arr;
+
+            string text = Json.Serialize(o);
+            Dictionary<string, object> back = Json.Parse(text) as Dictionary<string, object>;
+            Check(back != null, "json: round-trip parses");
+            if (back != null) {
+                Eq((string)o["s"], (string)back["s"], "json: round-trip string");
+                Check(back["n"] is bool && !(bool)back["n"], "json: round-trip bool");
+                List<object> l2 = back["list"] as List<object>;
+                Check(l2 != null && l2.Count == 1, "json: round-trip array");
+                if (l2 != null && l2.Count == 1) {
+                    Dictionary<string, object> d2 = l2[0] as Dictionary<string, object>;
+                    Check(d2 != null && (string)d2["k"] == "v", "json: round-trip nested");
+                }
+            }
+            Check(text.IndexOf('\u00e8') >= 0, "json: non-ASCII written verbatim (UTF-8 friendly)");
+            Check(text.IndexOf("\\r\\n", StringComparison.Ordinal) >= 0, "json: newline escaped in output");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestSequenceParsing() {
+            string chars;
+            int vk;
+            string err;
+
+            Check(Chord.TryParseSequence("dd{tab}", out chars, out vk, out err), "seq: dd{tab} parses");
+            Eq("dd", chars, "seq: dd{tab} chars");
+            Check(vk == Native.VK_TAB, "seq: dd{tab} terminator is Tab");
+
+            Check(Chord.TryParseSequence("sals{enter}", out chars, out vk, out err), "seq: sals{enter} parses");
+            Eq("sals", chars, "seq: sals{enter} chars");
+            Check(vk == Native.VK_RETURN, "seq: sals{enter} terminator is Enter");
+
+            Check(Chord.TryParseSequence("brb{SPACE}", out chars, out vk, out err), "seq: token is case-insensitive");
+            Check(vk == Native.VK_SPACE, "seq: {SPACE} terminator is Space");
+
+            Check(Chord.TryParseSequence("hello world{return}", out chars, out vk, out err), "seq: {return} alias");
+            Eq("hello world", chars, "seq: chars may contain spaces");
+
+            Check(!Chord.TryParseSequence("dd", out chars, out vk, out err), "seq: missing terminator rejected");
+            Check(!Chord.TryParseSequence("dd{foo}", out chars, out vk, out err), "seq: unknown terminator rejected");
+            Check(!Chord.TryParseSequence("", out chars, out vk, out err), "seq: empty rejected");
+            Check(!Chord.TryParseSequence("{tab}", out chars, out vk, out err) || chars.Length == 0,
+                "seq: terminator without characters yields empty chars");
+
+            // Compile marks an empty trigger as an error
+            Chord c = new Chord();
+            c.Sequence = "{tab}";
+            c.Compile();
+            Check(c.Error != null, "seq: compile rejects empty trigger");
+            c.Sequence = "dd{tab}";
+            c.Compile();
+            Check(c.Error == null && c.TriggerChars == "dd" && c.TerminatorVk == Native.VK_TAB, "seq: compile ok");
+
+            Eq("{", Chord.Unescape("{{"), "seq: unescape {{");
+            Eq("}", Chord.Unescape("}}"), "seq: unescape }}");
+            Eq("a{b}c", Chord.Unescape("a{{b}}c"), "seq: unescape mixed");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestExpand() {
+            string after;
+            bool hasCursor;
+
+            Eq("", TextEngine.Expand(null, out after, out hasCursor), "expand: null");
+            Check(!hasCursor, "expand: null has no cursor");
+
+            Eq("plain text", TextEngine.Expand("plain text", out after, out hasCursor), "expand: plain");
+
+            string expectedDate = DateTime.Now.ToString("yyyy-MM-dd");
+            string got = TextEngine.Expand("{date}", out after, out hasCursor);
+            // the date may have rolled over between the two calls; accept either today's rendered value
+            Eq(DateTime.Now.ToString("d", CultureInfo.CurrentCulture), got, "expand: {date} uses short date");
+
+            Eq(expectedDate, TextEngine.Expand("{date:yyyy-MM-dd}", out after, out hasCursor), "expand: {date:format}");
+
+            string t = TextEngine.Expand("{time:HH}", out after, out hasCursor);
+            Check(t.Length == 2 && t == DateTime.Now.ToString("HH", CultureInfo.CurrentCulture), "expand: {time:HH}");
+
+            Eq("A\r\nB", TextEngine.Expand("A{newline}B", out after, out hasCursor), "expand: {newline}");
+            Eq("A\tB", TextEngine.Expand("A{tab}B", out after, out hasCursor), "expand: {tab}");
+            Eq("A{space}B", TextEngine.Expand("A{space}B", out after, out hasCursor), "expand: {space} is not a replacement token");
+
+            Eq("{date}", TextEngine.Expand("{{date}}", out after, out hasCursor), "expand: {{ }} escapes");
+            Eq("{nope}", TextEngine.Expand("{nope}", out after, out hasCursor), "expand: unknown token kept verbatim");
+            Eq("{", TextEngine.Expand("{", out after, out hasCursor), "expand: lone brace");
+            Eq("a", TextEngine.Expand("a", out after, out hasCursor), "expand: after-cursor text");
+
+            string full = TextEngine.Expand("Saluti,{cursor}\r\nSimon", out after, out hasCursor);
+            Eq("Saluti,\r\nSimon", full, "expand: cursor full text");
+            Eq("\r\nSimon", after, "expand: cursor after text");
+            Check(hasCursor, "expand: cursor flag");
+
+            full = TextEngine.Expand("{cursor}abc", out after, out hasCursor);
+            Eq("abc", full, "expand: cursor at start");
+            Eq("abc", after, "expand: cursor at start after-text");
+
+            full = TextEngine.Expand("abc{cursor}", out after, out hasCursor);
+            Eq("abc", full, "expand: cursor at end");
+            Eq("", after, "expand: cursor at end after-text");
+
+            // emoji passthrough
+            Eq("Hi \U0001F600", TextEngine.Expand("Hi \U0001F600", out after, out hasCursor), "expand: emoji passthrough");
+
+            // clipboard token must not throw in a console (non-STA) context
+            string clip = TextEngine.Expand("x{clipboard}y", out after, out hasCursor);
+            Check(clip.StartsWith("x") && clip.EndsWith("y"), "expand: {clipboard} never throws");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestNeedsPaste() {
+            Check(!TextEngine.NeedsPaste("hello world"), "paste: short ascii typed");
+            Check(!TextEngine.NeedsPaste(""), "paste: empty typed");
+            Check(TextEngine.NeedsPaste("line1\r\nline2"), "paste: newline forces paste");
+            Check(TextEngine.NeedsPaste("line1\nline2"), "paste: LF forces paste");
+            Check(TextEngine.NeedsPaste("a\tb"), "paste: tab forces paste");
+            Check(TextEngine.NeedsPaste("hi \U0001F600"), "paste: emoji forces paste");
+            Check(TextEngine.NeedsPaste(new string('x', 41)), "paste: long text forces paste");
+            Check(!TextEngine.NeedsPaste(new string('x', 40)), "paste: 40 chars still typed");
+            Check(!TextEngine.NeedsPaste("caf\u00e8"), "paste: BMP non-ASCII typed");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestTailMatch() {
+            Check(Expander.TailMatches(new StringBuilder("xxdd"), "dd", false), "match: tail dd");
+            Check(Expander.TailMatches(new StringBuilder("xxDD"), "dd", false), "match: case-insensitive");
+            Check(!Expander.TailMatches(new StringBuilder("xxDD"), "dd", true), "match: case-sensitive mismatch");
+            Check(Expander.TailMatches(new StringBuilder("xxdd"), "dd", true), "match: case-sensitive hit");
+            Check(!Expander.TailMatches(new StringBuilder("dd"), "ddd", false), "match: shorter buffer");
+            Check(!Expander.TailMatches(new StringBuilder("xxde"), "dd", false), "match: different tail");
+            Check(!Expander.TailMatches(new StringBuilder("dd"), "", false), "match: empty trigger never matches");
+            Check(Expander.TailMatches(new StringBuilder("hello world"), "world", false), "match: multi char");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestConfigRoundTrip() {
+            // Serialize a config and read it back through the same code path Load() uses.
+            Config cfg = new Config();
+            cfg.CaseSensitive = true;
+            Chord a = new Chord();
+            a.Sequence = "dd{tab}";
+            a.Replacement = "{date}";
+            Chord b = new Chord();
+            b.Sequence = "sals{enter}";
+            b.Replacement = "Saluti,\r\nSimon";
+            b.Mode = InsertMode.Paste;
+            Chord c = new Chord();
+            c.Sequence = "emo{space}";
+            c.Replacement = "\U0001F44D";
+            c.Enabled = false;
+            cfg.Chords.Add(a);
+            cfg.Chords.Add(b);
+            cfg.Chords.Add(c);
+
+            Dictionary<string, object> root = new Dictionary<string, object>();
+            root["caseSensitive"] = cfg.CaseSensitive;
+            List<object> arr = new List<object>();
+            for (int i = 0; i < cfg.Chords.Count; i++) {
+                Chord ch = cfg.Chords[i];
+                Dictionary<string, object> d = new Dictionary<string, object>();
+                d["sequence"] = ch.Sequence;
+                d["replacement"] = ch.Replacement;
+                if (ch.Mode != InsertMode.Auto) d["mode"] = Chord.ModeToString(ch.Mode);
+                if (!ch.Enabled) d["enabled"] = false;
+                arr.Add(d);
+            }
+            root["chords"] = arr;
+
+            string json = Json.Serialize(root);
+            Dictionary<string, object> parsed = Json.Parse(json) as Dictionary<string, object>;
+            Check(parsed != null, "config: serialized JSON parses");
+            if (parsed == null) return;
+            Check((bool)parsed["caseSensitive"], "config: caseSensitive preserved");
+            List<object> list = parsed["chords"] as List<object>;
+            Check(list != null && list.Count == 3, "config: chord count");
+            if (list == null || list.Count != 3) return;
+
+            Dictionary<string, object> d0 = (Dictionary<string, object>)list[0];
+            Dictionary<string, object> d1 = (Dictionary<string, object>)list[1];
+            Dictionary<string, object> d2 = (Dictionary<string, object>)list[2];
+            Eq("dd{tab}", (string)d0["sequence"], "config: sequence 0");
+            Eq("{date}", (string)d0["replacement"], "config: replacement 0");
+            Check(!d0.ContainsKey("mode"), "config: auto mode is omitted");
+            Eq("paste", (string)d1["mode"], "config: mode persisted");
+            Eq("Saluti,\r\nSimon", (string)d1["replacement"], "config: newline preserved");
+            Eq("\U0001F44D", (string)d2["replacement"], "config: emoji preserved");
+            Check(d2.ContainsKey("enabled") && !(bool)d2["enabled"], "config: enabled=false preserved");
+
+            // defaults
+            Config def = Config.Default();
+            Check(def.Chords.Count == 2, "config: default has 2 chords");
+            Check(def.Chords[0].Error == null && def.Chords[1].Error == null, "config: defaults compile");
+            Check(def.Chords[1].Replacement == "Saluti,\r\nSimon", "config: default newline");
+        }
+
+        // ------------------------------------------------------------------ hook pipeline (no real hooks)
+
+        /// <summary>An expander whose keyboard/foreground probes are fixed, so results never depend on the real keyboard.</summary>
+        static Expander NewTestExpander(Config cfg, IEmitter emitter) {
+            Expander ex = new Expander(cfg, emitter);
+            ex.ModifierDown = delegate { return false; };
+            ex.CapsLockOn = delegate { return false; };
+            ex.Foreground = delegate { return new IntPtr(0x1234); };
+            return ex;
+        }
+
+        static void TypeChar(Expander ex, char c) {
+            int vk = char.ToUpperInvariant(c);
+            int scan = (int)Native.MapVirtualKey((uint)vk, Native.MAPVK_VK_TO_VSC);
+            ex.OnKeyDown(vk, scan);
+        }
+
+        static bool Commit(Expander ex, int vk) {
+            int scan = (int)Native.MapVirtualKey((uint)vk, Native.MAPVK_VK_TO_VSC);
+            return ex.OnKeyDown(vk, scan);
+        }
+
+        static void TypeString(Expander ex, string s) {
+            foreach (char c in s) TypeChar(ex, c);
+        }
+
+        static void TestPipeline() {
+            Config cfg = new Config();
+            cfg.CaseSensitive = false;
+            string[][] pairs = new string[][] {
+                new string[] { "dd{tab}", "{date}" },
+                new string[] { "sals{enter}", "Saluti,\r\nSimon" },
+                new string[] { "brb{space}", "be right back" },
+                new string[] { "emo{tab}", "\U0001F44D" },
+                new string[] { "ddx{tab}", "case test" },
+                new string[] { "cur{tab}", "ab{cursor}cd" }
+            };
+            for (int i = 0; i < pairs.Length; i++) {
+                Chord c = new Chord();
+                c.Sequence = pairs[i][0];
+                c.Replacement = pairs[i][1];
+                cfg.Chords.Add(c);
+            }
+            cfg.Compile();
+            for (int i = 0; i < cfg.Chords.Count; i++) Check(cfg.Chords[i].Error == null, "pipeline: chord " + i + " compiles");
+
+            Capture cap = new Capture();
+            Expander ex = NewTestExpander(cfg, cap);
+
+            // dd{tab} -> {date} (typed with keystrokes, Tab swallowed)
+            TypeString(ex, "dd");
+            Check(Commit(ex, Native.VK_TAB), "pipeline: dd{{tab}} swallows Tab");
+            Check(cap.Wait(3000), "pipeline: dd{{tab}} produced output");
+            Eq("bs:2|type:" + DateTime.Now.ToString("d", CultureInfo.CurrentCulture), cap.Take(), "pipeline: dd{tab} -> date");
+
+            // sals{enter} -> multiline -> clipboard paste
+            TypeString(ex, "sals");
+            Check(Commit(ex, Native.VK_RETURN), "pipeline: sals{{enter}} swallows Enter");
+            Check(cap.Wait(3000), "pipeline: sals{{enter}} produced output");
+            Eq("bs:4|paste:Saluti,\r\nSimon", cap.Take(), "pipeline: sals{enter} pastes");
+
+            // brb{space} -> short ascii -> typed; Space swallowed
+            TypeString(ex, "brb");
+            Check(Commit(ex, Native.VK_SPACE), "pipeline: brb{{space}} swallows Space");
+            Check(cap.Wait(3000), "pipeline: brb{{space}} produced output");
+            Eq("bs:3|type:be right back", cap.Take(), "pipeline: brb{space}");
+
+            // emoji -> clipboard paste
+            TypeString(ex, "emo");
+            Check(Commit(ex, Native.VK_TAB), "pipeline: emo{{tab}} swallows Tab");
+            Check(cap.Wait(3000), "pipeline: emo{{tab}} produced output");
+            Eq("bs:3|paste:\U0001F44D", cap.Take(), "pipeline: emo{tab} pastes emoji");
+
+            // case-insensitive: trigger "ddx{tab}" typed as "ddx"
+            TypeString(ex, "ddx");
+            Check(Commit(ex, Native.VK_TAB), "pipeline: ddx{{tab}} matches case-insensitively");
+            Check(cap.Wait(3000), "pipeline: ddx{{tab}} produced output");
+            Eq("bs:3|type:case test", cap.Take(), "pipeline: ddx{tab}");
+            Check(cap.Take() == "", "pipeline: nothing left over");
+
+            // {cursor}: text typed, then Left arrows for the text after the cursor
+            TypeString(ex, "cur");
+            Check(Commit(ex, Native.VK_TAB), "pipeline: cur{{tab}} fires");
+            Check(cap.Wait(3000), "pipeline: cur{{tab}} produced output");
+            Thread.Sleep(60);   // let LeftArrows follow the TypeUnicode call
+            Eq("bs:3|type:abcd|left:2", cap.Take(), "pipeline: {cursor} emits left arrows");
+
+            // no chord: Tab is passed through
+            TypeString(ex, "xy");
+            Check(!Commit(ex, Native.VK_TAB), "pipeline: unmatched Tab passes through");
+
+            // buffer reset by a non-character key: dd, Left, Tab must not fire
+            TypeString(ex, "dd");
+            ex.OnKeyDown(Native.VK_LEFT, 0);
+            Check(!Commit(ex, Native.VK_TAB), "pipeline: navigation key resets the buffer");
+            Check(cap.Take() == "", "pipeline: no output after reset");
+
+            // modifier key alone does not reset the buffer: dd, Shift, Tab still fires
+            TypeString(ex, "dd");
+            ex.OnKeyDown(Native.VK_SHIFT, 0);
+            Check(Commit(ex, Native.VK_TAB), "pipeline: Shift does not break the sequence");
+            Check(cap.Wait(3000), "pipeline: dd after Shift produced output");
+            cap.Take();
+
+            // a held Ctrl breaks the sequence (probe-driven, independent of the real keyboard)
+            ex.ModifierDown = delegate(int vk) { return vk == Native.VK_CONTROL; };
+            TypeString(ex, "dd");
+            Check(!Commit(ex, Native.VK_TAB), "pipeline: Ctrl held resets the buffer mid-sequence");
+            ex.ModifierDown = delegate { return false; };
+            Check(cap.Take() == "", "pipeline: no output with Ctrl held");
+
+            // switching to another window breaks the sequence
+            IntPtr first = new IntPtr(0x5001);
+            IntPtr second = new IntPtr(0x5002);
+            IntPtr current = first;
+            ex.Foreground = delegate { return current; };
+            TypeString(ex, "dd");
+            current = second;
+            Check(!Commit(ex, Native.VK_TAB), "pipeline: foreground window change resets the buffer");
+            current = first;
+            TypeString(ex, "dd");
+            Check(Commit(ex, Native.VK_TAB), "pipeline: same window still fires");
+            Check(cap.Wait(3000), "pipeline: output after foreground reset");
+            cap.Take();
+
+            // Space is an ordinary character when it is not a terminator: "dd " + Tab must not fire
+            TypeString(ex, "dd");
+            Check(!Commit(ex, Native.VK_SPACE), "pipeline: unmatched Space passes through");
+            Check(!Commit(ex, Native.VK_TAB), "pipeline: Tab after unmatched Space does not fire");
+            Check(cap.Take() == "", "pipeline: no output for 'dd ' + Tab");
+
+            // disabled -> everything passes through
+            ex.Enabled = false;
+            TypeString(ex, "dd");
+            Check(!Commit(ex, Native.VK_TAB), "pipeline: disabled expander does not fire");
+            ex.Enabled = true;
+
+            // longer trigger typed after a shorter one: "ddx" fires, not "dd"
+            TypeString(ex, "ddx");
+            Check(Commit(ex, Native.VK_TAB), "pipeline: ddx still fires");
+            Check(cap.Wait(3000), "pipeline: ddx output");
+            Eq("bs:3|type:case test", cap.Take(), "pipeline: ddx uses the longer trigger");
+
+            // case-sensitive config: trigger "ddx" typed as "ddx" matches, "DDX" could not be typed here,
+            // so verify the negative case via a chord whose trigger has uppercase letters only
+            Config strict = new Config();
+            strict.CaseSensitive = true;
+            Chord sc = new Chord();
+            sc.Sequence = "DDD{tab}";
+            sc.Replacement = "strict";
+            strict.Chords.Add(sc);
+            strict.Compile();
+            Capture cap2 = new Capture();
+            Expander ex2 = NewTestExpander(strict, cap2);
+            TypeString(ex2, "ddd");               // produces lowercase 'd' on every layout
+            Check(!Commit(ex2, Native.VK_TAB), "pipeline: case-sensitive mismatch does not fire");
+            Check(cap2.Take() == "", "pipeline: no output for case-sensitive mismatch");
+        }
+    }
+}
