@@ -164,6 +164,7 @@ It works for short trailing text (up to 200 characters); in some editors it is a
 ```
 WH_KEYBOARD_LL hook (UI thread)
   ignore injected input, shortcuts (Ctrl/Alt/Win), CapsLock, dead keys
+  (ToUnicodeEx is called with wFlags = 4 so the kernel keyboard state is never touched)
   translate the key to a character with ToUnicodeEx on the foreground window's layout
   append to a rolling buffer (reset on focus change, mouse click, arrows/Esc/Delete, 5 s idle)
 
@@ -224,7 +225,7 @@ The shipping build in `bin\Chords.exe` ignores injected input, so other automati
 - **Modifier masking**: while a hotkey inserts its text, modifier keys you are still physically holding are released and pressed again inside one `SendInput` batch. If you release the modifier in that instant (a few milliseconds), it can be left logically down until you press it again.
 - **IME / CJK composition**: the hook sees raw keystrokes during composition, so triggers are not recognised while an IME is composing.
 - **Games and anti-cheat**: may ignore or block synthetic input.
-- **Dead keys** (accent composition) reset the buffer instead of being buffered.
+- **Dead keys** (accent composition, e.g. `` ` `` + `e` → `è` on US-International) keep working: the dead key resets Chord's buffer and is passed through, and the translation that reads the keystroke runs with `ToUnicodeEx`'s no-state-change flag (`wFlags = 4`, Windows 10 1607+), so the pending dead key is never consumed. On older Windows that flag does not exist and composition would be disturbed while Chords runs.
 - Erasing the typed trigger relies on the focused app handling Backspace normally; aggressive autocomplete/autocorrect in the target app can interfere.
 
 ## Uninstall

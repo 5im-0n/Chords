@@ -33,9 +33,7 @@ namespace Chords {
         readonly StringBuilder _buf = new StringBuilder();
         readonly List<int> _entryLengths = new List<int>();   // UTF-16 units produced by each keystroke
         readonly byte[] _keyState = new byte[256];
-        readonly byte[] _emptyKeys = new byte[256];
         readonly StringBuilder _transBuf = new StringBuilder(16);
-        readonly StringBuilder _flushBuf = new StringBuilder(16);
 
         IntPtr _hKeyboard;
         IntPtr _hMouse;
@@ -266,13 +264,14 @@ namespace Chords {
 
             IntPtr hkl = LayoutOf(foreground);
             _transBuf.Length = 0;
-            int n = Native.ToUnicodeEx((uint)vk, (uint)scan, ks, _transBuf, 16, 0, hkl);
+            // The no-state-change flag is essential: a plain ToUnicodeEx call in a low-level hook
+            // mutates the kernel keyboard buffer, consuming any pending dead key so the focused
+            // application never composes è from ` + e.
+            int n = Native.ToUnicodeEx((uint)vk, (uint)scan, ks, _transBuf, 16, Native.TOUNICODE_NO_STATE_CHANGE, hkl);
 
             if (n < 0) {
-                // Dead key (accents): flush our thread's pending dead-key state so it does not leak
-                // into later translations, and treat the keystroke as "no character".
-                _flushBuf.Length = 0;
-                Native.ToUnicodeEx(0x20, 0x39, _emptyKeys, _flushBuf, 16, 0, hkl);
+                // Dead key (accent or diacritic): no character yet, and the application keeps the
+                // pending dead key to combine with the next keystroke. Reset our buffer and pass it on.
                 return null;
             }
             if (n <= 0) return "";

@@ -26,6 +26,8 @@ static class HookE2E {
     [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadKeyboardLayout(string pwszKLID, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr ActivateKeyboardLayout(IntPtr hkl, uint flags);
 
     static int _failures;
 
@@ -294,6 +296,37 @@ static class HookE2E {
                 delegate { return tb.Text == snapshot + "\U0001F44D"; });
             Check(tb.Text == withEmoji + "\U0001F44D" && ms2 >= 0 && ms2 < 250,
                 "a second Ctrl+Shift+Up inserts one more emoji in " + ms2 + " ms");
+
+            // ---- dead keys must still compose while the hook is installed ---------------
+            // Switch this window's thread to US-International, where ` is a dead key for the
+            // grave accent, then type ` + e. It must produce è. ToUnicodeEx inside the hook
+            // runs with wFlags = 4 (no state change) so the pending dead key survives.
+            IntPtr usIntl = LoadKeyboardLayout("00020409", 0);
+            if (usIntl == IntPtr.Zero) {
+                Console.WriteLine("SKIP  dead-key composition: the US-International layout is not installed");
+            } else {
+                IntPtr previousLayout = ActivateKeyboardLayout(usIntl, 0);
+                Pump(150);
+                string beforeDead = tb.Text;
+                TapVk(0xC0 /* VK_OEM_3: the ` ~ key, a dead key on US-International */);
+                Pump(80);
+                TapVk(0x45 /* E */);
+                Pump(400);
+                got = tb.Text;
+                Check(got == beforeDead + "\u00e8",
+                    "dead key composition still works with the hook active: ` + e -> è (got \"" + Show(got) + "\")");
+
+                // and the trigger machinery still works afterwards on this layout
+                TypeVk("DD");
+                TapVk(0x09);
+                Pump(900);
+                got = tb.Text;
+                Check(got == beforeDead + "\u00e8" + DateTime.Now.ToString("d", CultureInfo.CurrentCulture),
+                    "text chord still fires on the US-International layout (got \"" + Show(got) + "\")");
+
+                ActivateKeyboardLayout(previousLayout, 0);   // put the thread's layout back
+                Pump(150);
+            }
         } catch (Exception ex) {
             Console.WriteLine("ERROR " + ex);
             _failures++;

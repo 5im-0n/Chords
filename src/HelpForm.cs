@@ -113,6 +113,8 @@ namespace Chords {
             B("Two chords with the same sequence are rejected when you press Save.");
             B("Shortcuts (Ctrl, Alt, Win), mouse clicks, arrow keys, Esc/Delete, dead-key accents and switching " +
               "windows reset the buffer.");
+            B("Dead keys keep composing normally: ` then e still gives \u00e8 in the application, and the accent " +
+              "just empties the buffer.");
             Gap();
 
             Add("Hotkeys (modifier sequences)\n", _heading);

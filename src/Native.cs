@@ -87,6 +87,10 @@ namespace Chords {
 
         public const uint MAPVK_VK_TO_VSC = 0;
 
+        // ToUnicodeEx wFlags: bit 2 -> do not change the kernel keyboard state (Windows 10 1607+).
+        // Without it, translating a keystroke in the hook eats pending dead keys (è, á, ñ ...).
+        public const uint TOUNICODE_NO_STATE_CHANGE = 0x0004;
+
         [StructLayout(LayoutKind.Sequential)]
         public struct KBDLLHOOKSTRUCT {
             public uint vkCode;
