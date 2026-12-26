@@ -1,0 +1,68 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate tag format
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Error "Tag '$env:TAG' is not in the form v0.0.1"
+            exit 1
+          }
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Run headless tests
+        shell: cmd
+        run: test.bat
+
+      - name: Verify build output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'bin\Chords.exe')) {
+            Write-Error 'bin\Chords.exe was not produced by build.bat'
+            exit 1
+          }
+
+      - name: Package release
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $staging = 'dist'
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item 'bin\Chords.exe' "$staging\Chords.exe"
+          Copy-Item 'README.md' "$staging\README.md"
+          Compress-Archive -Path "$staging\*" -DestinationPath "Chords-$env:TAG.zip"
+          Copy-Item 'bin\Chords.exe' "Chords-$env:TAG.exe"
+          Get-ChildItem "Chords-$env:TAG.*" | Format-Table Name, Length
+
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create $env:TAG `
+            "Chords-$env:TAG.zip" `
+            "Chords-$env:TAG.exe" `
+            --title $env:TAG `
+            --generate-notes
