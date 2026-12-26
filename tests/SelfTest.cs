@@ -241,7 +241,9 @@ namespace Chords {
             Check(TextEngine.NeedsPaste("line1\r\nline2"), "paste: newline forces paste");
             Check(TextEngine.NeedsPaste("line1\nline2"), "paste: LF forces paste");
             Check(TextEngine.NeedsPaste("a\tb"), "paste: tab forces paste");
-            Check(TextEngine.NeedsPaste("hi \U0001F600"), "paste: emoji forces paste");
+            Check(!TextEngine.NeedsPaste("hi \U0001F600"), "paste: emoji is typed (surrogate pair), not pasted");
+            Check(!TextEngine.NeedsPaste("\u2764"), "paste: BMP symbol typed");
+            Check(!TextEngine.NeedsPaste("\U0001F44D"), "paste: single emoji typed");
             Check(TextEngine.NeedsPaste(new string('x', 41)), "paste: long text forces paste");
             Check(!TextEngine.NeedsPaste(new string('x', 40)), "paste: 40 chars still typed");
             Check(!TextEngine.NeedsPaste("caf\u00e8"), "paste: BMP non-ASCII typed");
@@ -631,11 +633,11 @@ namespace Chords {
             Check(cap.Wait(3000), "pipeline: brb{{space}} produced output");
             Eq("bs:3|type:be right back", cap.Take(), "pipeline: brb{space}");
 
-            // emoji -> clipboard paste
+            // emoji -> typed directly as a surrogate pair (no clipboard round trip)
             TypeString(ex, "emo");
             Check(Commit(ex, Native.VK_TAB), "pipeline: emo{{tab}} swallows Tab");
             Check(cap.Wait(3000), "pipeline: emo{{tab}} produced output");
-            Eq("bs:3|paste:\U0001F44D", cap.Take(), "pipeline: emo{tab} pastes emoji");
+            Eq("bs:3|type:\U0001F44D", cap.Take(), "pipeline: emo{tab} types the emoji");
 
             // case-insensitive: trigger "ddx{tab}" typed as "ddx"
             TypeString(ex, "ddx");

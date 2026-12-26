@@ -84,14 +84,19 @@ namespace Chords {
             return before.ToString() + afterCursor;
         }
 
-        /// <summary>True when the text should go through the clipboard instead of simulated keystrokes.</summary>
+        /// <summary>
+        /// True when the text should go through the clipboard instead of simulated keystrokes.
+        /// Short single-line text — including emoji and other astral characters, which are typed as
+        /// UTF-16 surrogate pairs — is typed directly: that is instant and needs no clipboard round trip.
+        /// Line breaks and tabs force a paste (typing Enter would send a chat message, typing Tab moves
+        /// focus), and long text is faster to paste than to type keystroke by keystroke.
+        /// </summary>
         public static bool NeedsPaste(string text) {
             if (string.IsNullOrEmpty(text)) return false;
             if (text.Length > 40) return true;
             for (int i = 0; i < text.Length; i++) {
                 char c = text[i];
                 if (c == '\r' || c == '\n' || c == '\t') return true;
-                if (char.IsSurrogate(c)) return true;   // emoji / anything outside the BMP
             }
             return false;
         }

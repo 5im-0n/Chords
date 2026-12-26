@@ -179,9 +179,13 @@ namespace Chords {
             C("Type keystrokes       always simulate typing, one Unicode keystroke per character");
             C("Paste from clipboard  always paste; the old clipboard content is restored afterwards");
             Gap();
-            P("Auto types the replacement when it is short plain text \u2014 at most 40 characters, one line, no tabs " +
-              "and no emoji. Everything else is pasted, because line breaks would press Enter (which sends a chat " +
-              "message) and emoji cannot be typed reliably in every application.");
+            P("Auto types the replacement directly when it is at most 40 characters on one line with no tabs \u2014 " +
+              "emoji included, they are typed as a Unicode surrogate pair. Typing is instant: nothing touches the " +
+              "clipboard. Line breaks and tabs force a paste (a typed Enter would send a chat message, a typed Tab " +
+              "moves focus), and long text is faster to paste.");
+            B("If an application does not accept typed emoji, set that chord to Paste from clipboard.");
+            B("While a chord inserts, any modifier key you are still holding is released for the injection and pressed " +
+              "again afterwards, so the application sees plain text (or a plain Ctrl+V) instead of Ctrl+Shift+V.");
             Gap();
 
             Add("Examples\n", _heading);

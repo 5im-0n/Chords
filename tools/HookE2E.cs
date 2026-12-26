@@ -71,6 +71,36 @@ static class HookE2E {
         Thread.Sleep(40);
     }
 
+    /// <summary>
+    /// Holds the given modifier keys, taps <paramref name="vk"/>, and measures the time from that
+    /// key press until <paramref name="done"/> reports the text has arrived.
+    /// </summary>
+    static int TimeChord(byte vk, bool extended, byte[] modVks, Func<bool> done) {
+        uint down = extended ? 1u : 0u;
+        uint up = extended ? 3u : 2u;
+        for (int i = 0; i < modVks.Length; i++) {
+            keybd_event(modVks[i], 0, 0, UIntPtr.Zero);
+            Thread.Sleep(25);
+        }
+
+        int t0 = Environment.TickCount;
+        keybd_event(vk, 0, down, UIntPtr.Zero);
+        keybd_event(vk, 0, up, UIntPtr.Zero);
+
+        int elapsed = -1;
+        while (Environment.TickCount - t0 < 4000) {
+            Application.DoEvents();
+            if (done()) { elapsed = Environment.TickCount - t0; break; }
+            Thread.Sleep(1);
+        }
+
+        for (int i = modVks.Length - 1; i >= 0; i--) {
+            keybd_event(modVks[i], 0, 2, UIntPtr.Zero);
+            Thread.Sleep(20);
+        }
+        return elapsed;
+    }
+
     /// <summary>Writes a chords.json with the given (sequence, replacement) pairs into <paramref name="dir"/>.</summary>
     static void WriteConfig(string dir, string[][] pairs) {
         StringBuilder sb = new StringBuilder();
@@ -241,6 +271,29 @@ static class HookE2E {
             keybd_event(0x28, 0, 3, UIntPtr.Zero);
             Pump(400);
             Check(tb.Text == beforePlainArrow, "plain Down arrow passes through without changing text");
+
+            // ---- the reported case: Ctrl+Shift+Up -> thumbs-up emoji, and how fast ---------
+            string beforeEmoji = tb.Text;
+            string withEmoji = beforeEmoji + "\U0001F44D";
+            WriteConfig(configDir, new string[][] {
+                new string[] { "dd{tab}", "{date}" },
+                new string[] { "{ctrl}{shift}{up}", "\U0001F44D" }
+            });
+            Pump(2600);   // reload
+
+            string snapshot = beforeEmoji;
+            int ms = TimeChord(0x26 /* VK_UP */, true, new byte[] { 0x11 /* Ctrl */, 0x10 /* Shift */ },
+                delegate { return tb.Text == snapshot + "\U0001F44D"; });
+            got = tb.Text;
+            Check(got == withEmoji, "Ctrl+Shift+Up inserts the thumbs-up emoji (got \"" + Show(got) + "\")");
+            Check(ms >= 0 && ms < 250, "Ctrl+Shift+Up latency is " + ms + " ms (typing path, no clipboard round trip)");
+
+            // pressing it a second time is just as immediate and does not duplicate
+            snapshot = tb.Text;
+            int ms2 = TimeChord(0x26, true, new byte[] { 0x11, 0x10 },
+                delegate { return tb.Text == snapshot + "\U0001F44D"; });
+            Check(tb.Text == withEmoji + "\U0001F44D" && ms2 >= 0 && ms2 < 250,
+                "a second Ctrl+Shift+Up inserts one more emoji in " + ms2 + " ms");
         } catch (Exception ex) {
             Console.WriteLine("ERROR " + ex);
             _failures++;

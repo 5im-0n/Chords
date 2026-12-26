@@ -10,7 +10,7 @@ so they never reach the focused window.
 
 - Single ~50 KB `Chords.exe`, .NET Framework 4.8.1 (present on every Windows 10/11), no installer, no dependencies.
 - Tray icon, right-click menu: **Edit chords…**, **Run at startup**, **Close**.
-- Full Unicode: emoji, accents, anything — short plain text is typed as Unicode keystrokes, everything else goes through the clipboard.
+- Full Unicode: emoji, accents, anything — short single-line text (emoji included) is typed as Unicode keystrokes, multiline/long text goes through the clipboard.
 
 ---
 
@@ -151,7 +151,7 @@ It works for short trailing text (up to 200 characters); in some editors it is a
 
 | Value | Behaviour |
 |---|---|
-| `"auto"` (default) | type with Unicode keystrokes when the result is ≤ 40 characters, single line, no tabs and no emoji; otherwise use the clipboard |
+| `"auto"` (default) | type with Unicode keystrokes when the result is ≤ 40 characters, single line and has no tabs (emoji included — typed as a surrogate pair); otherwise use the clipboard |
 | `"type"` | always simulate keystrokes |
 | `"paste"` | always go through the clipboard |
 
@@ -173,10 +173,15 @@ WH_KEYBOARD_LL hook (UI thread)
 
 worker thread (STA)
   wait 20 ms → N × Backspace (SendInput) → wait 15 ms → replacement
-       type  : SendInput KEYEVENTF_UNICODE, one down/up pair per UTF-16 code unit
-       paste : snapshot clipboard → set text → Ctrl+V → wait 300 ms → restore clipboard
+       type  : SendInput KEYEVENTF_UNICODE, one down/up pair per UTF-16 code unit — emoji included
+               (modifier keys the user is still holding are released and re-pressed in the same batch)
+       paste : snapshot clipboard → set text → wait 15 ms → Ctrl+V (Shift/Alt/Win released so the
+               application sees a plain Ctrl+V) → wait 200 ms → restore clipboard
   if {cursor}: Left arrows over the trailing text
 ```
+
+Both paths batch every event into one `SendInput` call where possible, so a hotkey's replacement is
+inserted within a few milliseconds of the key press (measured ~16 ms end-to-end in `e2e.bat`).
 
 Files:
 
@@ -199,12 +204,12 @@ Files:
 ## Tests
 
 ```bat
-test.bat     :: 204 headless checks: JSON, sequence and hotkey parsing (incl. arrow/numpad/media key names),
+test.bat     :: 206 headless checks: JSON, sequence and hotkey parsing (incl. arrow/numpad/media key names),
                 {token} expansion, matcher, worker pipeline (no hooks, no real input, keyboard state injected)
 e2e.bat      :: real input: SendInput/clipboard against the harness' own text box, editor/help window smoke checks
                 (shared icon, no overlapping controls, modeless help), then a hook end-to-end run that also
-                verifies live config reload and a real Ctrl+H hotkey through CHORDS_CONFIG_DIR (the real
-                config is never touched)
+                verifies live config reload, real Ctrl+H / Ctrl+Down hotkeys and the Ctrl+Shift+Up → 👍
+                latency through CHORDS_CONFIG_DIR (the real config is never touched)
 ```
 
 `e2e.bat` builds a `Chords-test.exe` with `/define:CHORDS_TEST` — that build *accepts* synthetic input, which is how
@@ -214,7 +219,9 @@ The shipping build in `bin\Chords.exe` ignores injected input, so other automati
 ## Known limits
 
 - **Elevated windows are invisible to the hook.** If you type into an app running as Administrator and Chords is not elevated, nothing is expanded (and the trigger keys are not swallowed). Windows does not allow a non-elevated hook to see or block them. Run Chords elevated too if you need that — the startup entry would then need a scheduled task instead of the `Run` key.
-- **Clipboard-based replacements replace the clipboard briefly.** The previous content (all formats) is snapshotted and restored ~300 ms after the paste. If the clipboard is locked by another app, the expansion is skipped rather than typed wrongly. Slow applications may read the clipboard after the restore; if that happens force `"mode": "type"` for that chord.
+- **Clipboard-based replacements replace the clipboard briefly.** The previous content (all formats) is snapshotted and restored ~200 ms after the paste. If the clipboard is locked by another app, the expansion is skipped rather than typed wrongly. Slow applications may read the clipboard after the restore; if that happens force `"mode": "type"` for that chord. Only multiline or long (`> 40` characters) replacements take this path — single-line text and emoji are typed directly.
+- **Typed emoji rely on the target app accepting UTF-16 surrogate pairs** through `WM_CHAR`. Modern editors, browsers, Word and Electron apps do; if an application drops them, give that chord `"mode": "paste"`.
+- **Modifier masking**: while a hotkey inserts its text, modifier keys you are still physically holding are released and pressed again inside one `SendInput` batch. If you release the modifier in that instant (a few milliseconds), it can be left logically down until you press it again.
 - **IME / CJK composition**: the hook sees raw keystrokes during composition, so triggers are not recognised while an IME is composing.
 - **Games and anti-cheat**: may ignore or block synthetic input.
 - **Dead keys** (accent composition) reset the buffer instead of being buffered.

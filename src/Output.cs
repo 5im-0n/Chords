@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -22,7 +23,7 @@ namespace Chords {
 
     /// <summary>
     /// Injects the replacement text into the focused window: either as Unicode keystrokes
-    /// (unsigned, layout independent) or via the clipboard (needed for emoji, newlines, long text).
+    /// (layout independent, instant) or via the clipboard (needed for line breaks and long text).
     /// Must be called from an STA thread (the clipboard requires it).
     /// </summary>
     internal static class Output {
@@ -30,6 +31,19 @@ namespace Chords {
         public const int InjectMagic = 0x43484F52; // "CHOR"
 
         const int ChunkSize = 64;
+
+        // Modifier keys that are physically held while a hotkey fires. They are released for the
+        // duration of the injection so the application sees plain input, then pressed again.
+        static readonly int[] AllModifiers = new int[] {
+            Native.VK_LCONTROL, Native.VK_RCONTROL, Native.VK_LSHIFT, Native.VK_RSHIFT,
+            Native.VK_LMENU, Native.VK_RMENU, Native.VK_LWIN, Native.VK_RWIN
+        };
+
+        // Ctrl is left alone when pasting: it is the modifier Ctrl+V needs.
+        static readonly int[] PasteModifiers = new int[] {
+            Native.VK_LSHIFT, Native.VK_RSHIFT, Native.VK_LMENU, Native.VK_RMENU,
+            Native.VK_LWIN, Native.VK_RWIN
+        };
 
         // ------------------------------------------------------------------ keystrokes
 
@@ -42,6 +56,31 @@ namespace Chords {
             i.U.ki.time = 0;
             i.U.ki.dwExtraInfo = (IntPtr)InjectMagic;
             return i;
+        }
+
+        static bool IsExtended(int vk) {
+            return vk == Native.VK_RCONTROL || vk == Native.VK_RMENU ||
+                   vk == Native.VK_LWIN || vk == Native.VK_RWIN;
+        }
+
+        /// <summary>A press or release of one modifier key (with its scan code and extended flag).</summary>
+        static Native.INPUT ModifierEvent(int vk, bool down) {
+            ushort scan = (ushort)Native.MapVirtualKey((uint)vk, Native.MAPVK_VK_TO_VSC);
+            uint flags = down ? 0u : Native.KEYEVENTF_KEYUP;
+            if (IsExtended(vk)) flags |= Native.KEYEVENTF_EXTENDEDKEY;
+            return Key((ushort)vk, scan, flags);
+        }
+
+        static bool IsDown(int vk) {
+            return (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+
+        static List<int> HeldModifiers(int[] candidates) {
+            List<int> held = new List<int>(candidates.Length);
+            for (int i = 0; i < candidates.Length; i++) {
+                if (IsDown(candidates[i])) held.Add(candidates[i]);
+            }
+            return held;
         }
 
         static void Send(Native.INPUT[] inputs) {
@@ -74,38 +113,41 @@ namespace Chords {
             Send(arr);
         }
 
-        /// <summary>Types text as Unicode keystrokes. Surrogate pairs are sent as two consecutive code units.</summary>
+        /// <summary>
+        /// Types text as Unicode keystrokes (surrogate pairs are sent as two consecutive code units).
+        /// Any modifier the user is still holding is released first and pressed again afterwards, in the
+        /// same SendInput batch, so the application sees plain characters instead of Ctrl+char.
+        /// </summary>
         public static void TypeUnicode(string text) {
             if (string.IsNullOrEmpty(text)) return;
-            Native.INPUT[] arr = new Native.INPUT[text.Length * 2];
+
+            List<int> masked = HeldModifiers(AllModifiers);
+            List<Native.INPUT> inputs = new List<Native.INPUT>(text.Length * 2 + masked.Count * 2 + 2);
+            for (int i = 0; i < masked.Count; i++) inputs.Add(ModifierEvent(masked[i], false));
             for (int i = 0; i < text.Length; i++) {
                 ushort unit = (ushort)text[i];
-                arr[i * 2] = Key(0, unit, Native.KEYEVENTF_UNICODE);
-                arr[i * 2 + 1] = Key(0, unit, Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP);
+                inputs.Add(Key(0, unit, Native.KEYEVENTF_UNICODE));
+                inputs.Add(Key(0, unit, Native.KEYEVENTF_UNICODE | Native.KEYEVENTF_KEYUP));
             }
-            Send(arr);
+            for (int i = 0; i < masked.Count; i++) inputs.Add(ModifierEvent(masked[i], true));
+
+            Send(inputs.ToArray());
         }
 
         public static void LeftArrows(int count) {
             if (count <= 0) return;
             ushort scan = (ushort)Native.MapVirtualKey(Native.VK_LEFT, Native.MAPVK_VK_TO_VSC);
-            Native.INPUT[] arr = new Native.INPUT[count * 2];
-            for (int i = 0; i < count; i++) {
-                arr[i * 2] = Key(Native.VK_LEFT, scan, Native.KEYEVENTF_EXTENDEDKEY);
-                arr[i * 2 + 1] = Key(Native.VK_LEFT, scan, Native.KEYEVENTF_EXTENDEDKEY | Native.KEYEVENTF_KEYUP);
-            }
-            Send(arr);
-        }
 
-        static void SendCtrlV() {
-            ushort scanC = (ushort)Native.MapVirtualKey(Native.VK_CONTROL, Native.MAPVK_VK_TO_VSC);
-            ushort scanV = (ushort)Native.MapVirtualKey(Native.VK_V, Native.MAPVK_VK_TO_VSC);
-            Native.INPUT[] arr = new Native.INPUT[4];
-            arr[0] = Key(Native.VK_CONTROL, scanC, 0);
-            arr[1] = Key(Native.VK_V, scanV, 0);
-            arr[2] = Key(Native.VK_V, scanV, Native.KEYEVENTF_KEYUP);
-            arr[3] = Key(Native.VK_CONTROL, scanC, Native.KEYEVENTF_KEYUP);
-            Send(arr);
+            List<int> masked = HeldModifiers(AllModifiers);
+            List<Native.INPUT> inputs = new List<Native.INPUT>(count * 2 + masked.Count * 2 + 2);
+            for (int i = 0; i < masked.Count; i++) inputs.Add(ModifierEvent(masked[i], false));
+            for (int i = 0; i < count; i++) {
+                inputs.Add(Key(Native.VK_LEFT, scan, Native.KEYEVENTF_EXTENDEDKEY));
+                inputs.Add(Key(Native.VK_LEFT, scan, Native.KEYEVENTF_EXTENDEDKEY | Native.KEYEVENTF_KEYUP));
+            }
+            for (int i = 0; i < masked.Count; i++) inputs.Add(ModifierEvent(masked[i], true));
+
+            Send(inputs.ToArray());
         }
 
         // ------------------------------------------------------------------ clipboard
@@ -146,16 +188,34 @@ namespace Chords {
             return any ? copy : null;
         }
 
-        /// <summary>Puts text on the clipboard, sends Ctrl+V, then restores the previous clipboard content.</summary>
+        /// <summary>
+        /// Puts text on the clipboard, sends Ctrl+V, then restores the previous clipboard content.
+        /// Shift/Alt/Win held by the user are released around the paste so the application sees a
+        /// plain Ctrl+V, not Ctrl+Shift+V or Ctrl+Alt+V (which mean something else in most editors).
+        /// </summary>
         public static void PasteText(string text) {
             DataObject snapshot = null;
             try { snapshot = SnapshotClipboard(); } catch { }
 
             if (!SetClipboardText(text, 15)) return;   // clipboard is locked: give up rather than type garbage
 
-            Thread.Sleep(60);
-            SendCtrlV();
-            Thread.Sleep(300);
+            Thread.Sleep(15);
+
+            List<int> masked = HeldModifiers(PasteModifiers);
+            bool ctrlHeld = IsDown(Native.VK_LCONTROL) || IsDown(Native.VK_RCONTROL);
+            ushort scanC = (ushort)Native.MapVirtualKey(Native.VK_CONTROL, Native.MAPVK_VK_TO_VSC);
+            ushort scanV = (ushort)Native.MapVirtualKey(Native.VK_V, Native.MAPVK_VK_TO_VSC);
+
+            List<Native.INPUT> inputs = new List<Native.INPUT>(masked.Count * 2 + 6);
+            for (int i = 0; i < masked.Count; i++) inputs.Add(ModifierEvent(masked[i], false));
+            if (!ctrlHeld) inputs.Add(Key(Native.VK_CONTROL, scanC, 0));
+            inputs.Add(Key(Native.VK_V, scanV, 0));
+            inputs.Add(Key(Native.VK_V, scanV, Native.KEYEVENTF_KEYUP));
+            if (!ctrlHeld) inputs.Add(Key(Native.VK_CONTROL, scanC, Native.KEYEVENTF_KEYUP));
+            for (int i = 0; i < masked.Count; i++) inputs.Add(ModifierEvent(masked[i], true));
+
+            Send(inputs.ToArray());
+            Thread.Sleep(200);
 
             try {
                 if (snapshot != null) Clipboard.SetDataObject(snapshot, true);
