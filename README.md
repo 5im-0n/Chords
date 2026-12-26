@@ -244,3 +244,7 @@ The shipping build in `bin\Chords.exe` ignores injected input, so other automati
 ## Uninstall
 
 Close Chords from the tray menu, untick **Run at startup** (or delete the `Chords` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), then delete `bin\Chords.exe` and, if you want a clean slate, `%APPDATA%\Chords`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

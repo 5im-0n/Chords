@@ -65,6 +65,7 @@ jobs:
           New-Item -ItemType Directory -Path $staging | Out-Null
           Copy-Item 'bin\Chords.exe' "$staging\Chords.exe"
           Copy-Item 'README.md' "$staging\README.md"
+          Copy-Item 'LICENSE' "$staging\LICENSE"
           Compress-Archive -Path "$staging\*" -DestinationPath "Chords-$env:TAG.zip"
           Copy-Item 'bin\Chords.exe' "Chords-$env:TAG.exe"
           Get-ChildItem "Chords-$env:TAG.*" | Format-Table Name, Length
