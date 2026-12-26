@@ -22,7 +22,6 @@ namespace Chords {
         Button _help;
         Button _save;
         Button _cancel;
-        Label _hint;
         Label _status;
 
         public Config Result;
@@ -137,15 +136,6 @@ namespace Chords {
             _mode.SelectedIndex = 0;
             _mode.SelectedIndexChanged += OnModeChanged;
 
-            _hint = new Label();
-            _hint.Text = "Tokens: {date} {date:dd/MM/yyyy} {time} {newline} {tab} {clipboard} {cursor}\r\n" +
-                         "Sequences end with {tab}, {enter} or {space}, or are a hotkey like {ctrl}H.\r\n" +
-                         "Help (F1) explains everything.";
-            _hint.ForeColor = SystemColors.GrayText;
-            _hint.Location = new Point(474, 312);
-            _hint.Size = new Size(294, 56);
-            _hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-
             _status = new Label();
             _status.Location = new Point(12, 428);
             _status.Size = new Size(548, 20);
@@ -172,7 +162,7 @@ namespace Chords {
             CancelButton = _cancel;
 
             Controls.AddRange(new Control[] {
-                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _hint, _status, _save, _cancel
+                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _save, _cancel
             });
         }
 
