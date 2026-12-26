@@ -10,6 +10,15 @@ if not exist "%CSC%" (
 )
 
 if not exist "%ROOT%bin" mkdir "%ROOT%bin"
+if not exist "%ROOT%obj" mkdir "%ROOT%obj"
+
+rem Version stamped into the exe: "build.bat v0.0.1", or git describe when no argument is given.
+set "VERSION=%~1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\MakeVersion.ps1" -Version "%VERSION%" -Out "%ROOT%obj\Version.g.cs"
+if errorlevel 1 (
+  echo Could not generate the assembly version.
+  exit /b 1
+)
 
 set "ICON="
 if exist "%ROOT%assets\chords.ico" set ICON=/win32icon:"%ROOT%assets\chords.ico"
@@ -19,7 +28,7 @@ if exist "%ROOT%assets\app.manifest" set MANIFEST=/win32manifest:"%ROOT%assets\a
 "%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 ^
   /out:"%ROOT%bin\Chords.exe" %ICON% %MANIFEST% ^
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
-  "%ROOT%src\*.cs"
+  "%ROOT%src\*.cs" "%ROOT%obj\Version.g.cs"
 
 if errorlevel 1 (
   echo.

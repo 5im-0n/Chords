@@ -40,6 +40,11 @@ namespace Chords {
             menu.Items.Add(_miStartup);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(miClose);
+            // Which build is running, greyed out at the bottom of the menu.
+            ToolStripMenuItem miVersion = new ToolStripMenuItem("Chords " + AppVersion.Display);
+            miVersion.Enabled = false;
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miVersion);
             menu.Opening += delegate { _miStartup.Checked = Autostart.IsEnabled(); };
 
             // Edits made in the external editor are picked up without a restart.
@@ -50,7 +55,8 @@ namespace Chords {
 
             _icon = new NotifyIcon();
             _icon.Icon = AppIcon.Get();
-            _icon.Text = "Chords \u2014 text expander";
+            string tip = "Chords " + AppVersion.Display + " \u2014 text expander";
+            _icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;   // NotifyIcon.Text is limited to 63 chars
             _icon.ContextMenuStrip = menu;
             _icon.DoubleClick += OnEdit;
             _icon.Visible = true;

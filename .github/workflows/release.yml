@@ -21,24 +21,38 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') {
+          if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+\z') {
             Write-Error "Tag '$env:TAG' is not in the form v0.0.1"
             exit 1
           }
 
       - name: Build
         shell: cmd
-        run: build.bat
+        env:
+          TAG: ${{ github.ref_name }}
+        run: build.bat %TAG%
 
       - name: Run headless tests
         shell: cmd
         run: test.bat
 
-      - name: Verify build output
+      - name: Verify build output and version stamp
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           if (-not (Test-Path 'bin\Chords.exe')) {
             Write-Error 'bin\Chords.exe was not produced by build.bat'
+            exit 1
+          }
+          $vi = (Get-Item 'bin\Chords.exe').VersionInfo
+          Write-Host "FileVersion=$($vi.FileVersion)  ProductVersion=$($vi.ProductVersion)"
+          if ($vi.ProductVersion -ne $env:TAG) {
+            Write-Error "Chords.exe reports version '$($vi.ProductVersion)', expected '$env:TAG'"
+            exit 1
+          }
+          if ($vi.FileVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+') {
+            Write-Error "Chords.exe has no numeric FileVersion ('$($vi.FileVersion)')"
             exit 1
           }
 
