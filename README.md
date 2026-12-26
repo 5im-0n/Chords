@@ -72,6 +72,10 @@ The config folder defaults to `%APPDATA%\Chords`; the environment variable `CHOR
 
 ### `sequence`
 
+Two kinds of sequence: typed text with a terminator, or a hotkey (modifiers + key).
+
+#### Text sequences
+
 The characters you type, followed by the key that commits the expansion:
 
 | Terminator | Key |
@@ -87,6 +91,43 @@ The characters you type, followed by the key that commits the expansion:
 - Matching is case-insensitive unless `"caseSensitive": true`.
 - If two sequences could match, the longest one wins.
 - Duplicate sequences are rejected when saving.
+
+#### Hotkey sequences
+
+A sequence that begins with a modifier token is a **key combination** rather than typed text:
+
+```json
+{ "sequence": "{ctrl}H", "replacement": "\u2764" }
+```
+
+- Modifiers: `{ctrl}` (`{control}`), `{alt}`, `{shift}`, `{win}` (`{windows}`). Repeat or combine freely:
+  `{ctrl}{shift}n`.
+- The key comes last and is either a single character (letter, digit, punctuation) or a named key:
+
+  | Group | Names |
+  |---|---|
+  | Editing | `{enter}` `{tab}` `{space}` `{backspace}` `{delete}` `{insert}` `{esc}` |
+  | Navigation | `{up}` `{down}` `{left}` `{right}` `{home}` `{end}` `{pageup}` `{pagedown}` |
+  | Function | `{f1}` … `{f24}` |
+  | Locks / system | `{printscreen}` `{pause}` `{capslock}` `{numlock}` `{scrolllock}` `{apps}` |
+  | Numpad | `{num0}` … `{num9}` `{decimal}` `{add}` `{subtract}` `{multiply}` `{divide}` `{separator}` |
+  | Media | `{mute}` `{volumedown}` `{volumeup}` `{playpause}` `{medianext}` `{mediaprev}` `{mediastop}` |
+  | Browser / launch | `{browserback}` `{browserforward}` `{browserrefresh}` `{browserstop}` `{browsersearch}` `{browserfavorites}` `{browserhome}` `{launchmail}` `{launchmedia}` `{launchapp1}` `{launchapp2}` |
+
+  Aliases: `{keyup}`/`{keydown}`/`{arrowup}`/`{arrowdown}`/`{arrowleft}`/`{arrowright}` (arrow keys),
+  `{pgup}`/`{prior}`, `{pgdn}`/`{next}`, `{del}`, `{ins}`, `{prtsc}`/`{prtscr}`, `{escape}`, `{caps}`, `{scroll}`,
+  `{menu}`/`{contextmenu}`, `{numpad0}`/`{kp0}`, `{plus}`/`{minus}`/`{star}`/`{div}`, `{mute}`, `{playpause}`,
+  `{numenter}`/`{kpenter}`. Arrow keys, `{insert}`, `{delete}`, `{home}`, `{end}`, `{pageup}`, `{pagedown}` are
+  extended keys; the hook matches them by virtual key, so `{ctrl}{up}` fires for Ctrl+Up exactly as expected.
+- **No terminator** is used or allowed: pressing the key is the trigger. `{ctrl}h{tab}` is an error.
+- The modifiers must match exactly — `{ctrl}H` fires for Ctrl+H but not for Ctrl+Shift+H or Ctrl+Alt+H.
+- Nothing is erased (`Backspaces = 0`); the replacement is inserted at the caret, exactly like a text chord.
+- The final key is swallowed (key down and key up), so the application never sees the combination; the modifier
+  keys themselves pass through (applications ignore a bare Ctrl). Because the hotkey is global, it takes the
+  combination away from every application.
+- Punctuation that needs Shift on the active layout brings Shift along automatically.
+- Auto-repeat is swallowed: holding the combination does not fire it again until the key is released.
+- Plain characters may not come before the key: `{ctrl}ab` is an error. Duplicate combinations are rejected on Save.
 
 ### `replacement`
 
@@ -158,10 +199,12 @@ Files:
 ## Tests
 
 ```bat
-test.bat     :: 131 headless checks: JSON, sequence parsing, {token} expansion, matcher, worker pipeline (no hooks, no real input)
+test.bat     :: 204 headless checks: JSON, sequence and hotkey parsing (incl. arrow/numpad/media key names),
+                {token} expansion, matcher, worker pipeline (no hooks, no real input, keyboard state injected)
 e2e.bat      :: real input: SendInput/clipboard against the harness' own text box, editor/help window smoke checks
                 (shared icon, no overlapping controls, modeless help), then a hook end-to-end run that also
-                verifies live config reload through CHORDS_CONFIG_DIR (the real config is never touched)
+                verifies live config reload and a real Ctrl+H hotkey through CHORDS_CONFIG_DIR (the real
+                config is never touched)
 ```
 
 `e2e.bat` builds a `Chords-test.exe` with `/define:CHORDS_TEST` — that build *accepts* synthetic input, which is how

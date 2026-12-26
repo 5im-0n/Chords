@@ -26,13 +26,53 @@ namespace Chords {
         public const int VK_SHIFT = 0x10;
         public const int VK_CONTROL = 0x11;
         public const int VK_MENU = 0x12;
+        public const int VK_PAUSE = 0x13;
         public const int VK_CAPITAL = 0x14;
         public const int VK_ESCAPE = 0x1B;
         public const int VK_SPACE = 0x20;
+        public const int VK_PRIOR = 0x21;
+        public const int VK_NEXT = 0x22;
+        public const int VK_END = 0x23;
+        public const int VK_HOME = 0x24;
         public const int VK_LEFT = 0x25;
+        public const int VK_UP = 0x26;
+        public const int VK_RIGHT = 0x27;
+        public const int VK_DOWN = 0x28;
+        public const int VK_SNAPSHOT = 0x2C;
+        public const int VK_INSERT = 0x2D;
+        public const int VK_DELETE = 0x2E;
         public const int VK_V = 0x56;
         public const int VK_LWIN = 0x5B;
         public const int VK_RWIN = 0x5C;
+        public const int VK_APPS = 0x5D;
+        public const int VK_NUMPAD0 = 0x60;
+        public const int VK_NUMPAD9 = 0x69;
+        public const int VK_MULTIPLY = 0x6A;
+        public const int VK_ADD = 0x6B;
+        public const int VK_SEPARATOR = 0x6C;
+        public const int VK_SUBTRACT = 0x6D;
+        public const int VK_DECIMAL = 0x6E;
+        public const int VK_DIVIDE = 0x6F;
+        public const int VK_NUMLOCK = 0x90;
+        public const int VK_SCROLL = 0x91;
+        public const int VK_BROWSER_BACK = 0xA6;
+        public const int VK_BROWSER_FORWARD = 0xA7;
+        public const int VK_BROWSER_REFRESH = 0xA8;
+        public const int VK_BROWSER_STOP = 0xA9;
+        public const int VK_BROWSER_SEARCH = 0xAA;
+        public const int VK_BROWSER_FAVORITES = 0xAB;
+        public const int VK_BROWSER_HOME = 0xAC;
+        public const int VK_VOLUME_MUTE = 0xAD;
+        public const int VK_VOLUME_DOWN = 0xAE;
+        public const int VK_VOLUME_UP = 0xAF;
+        public const int VK_MEDIA_NEXT_TRACK = 0xB0;
+        public const int VK_MEDIA_PREV_TRACK = 0xB1;
+        public const int VK_MEDIA_STOP = 0xB2;
+        public const int VK_MEDIA_PLAY_PAUSE = 0xB3;
+        public const int VK_LAUNCH_MAIL = 0xB4;
+        public const int VK_LAUNCH_MEDIA_SELECT = 0xB5;
+        public const int VK_LAUNCH_APP1 = 0xB6;
+        public const int VK_LAUNCH_APP2 = 0xB7;
         public const int VK_LSHIFT = 0xA0;
         public const int VK_RSHIFT = 0xA1;
         public const int VK_LCONTROL = 0xA2;
@@ -130,6 +170,9 @@ namespace Chords {
 
         [DllImport("user32.dll")]
         public static extern uint MapVirtualKey(uint uCode, uint uMapType);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern short VkKeyScan(char ch);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);

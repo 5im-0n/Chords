@@ -112,7 +112,7 @@ namespace Chords {
 
             _rep = new TextBox();
             _rep.Location = new Point(272, 81);
-            _rep.Size = new Size(496, 232);
+            _rep.Size = new Size(496, 222);
             _rep.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             _rep.Multiline = true;
             _rep.AcceptsReturn = true;
@@ -139,10 +139,11 @@ namespace Chords {
 
             _hint = new Label();
             _hint.Text = "Tokens: {date} {date:dd/MM/yyyy} {time} {newline} {tab} {clipboard} {cursor}\r\n" +
-                         "A sequence must end with {tab}, {enter} or {space}.  Help (F1) explains everything.";
+                         "Sequences end with {tab}, {enter} or {space}, or are a hotkey like {ctrl}H.\r\n" +
+                         "Help (F1) explains everything.";
             _hint.ForeColor = SystemColors.GrayText;
-            _hint.Location = new Point(474, 320);
-            _hint.Size = new Size(294, 44);
+            _hint.Location = new Point(474, 312);
+            _hint.Size = new Size(294, 56);
             _hint.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
 
             _status = new Label();
@@ -344,7 +345,11 @@ namespace Chords {
                 for (int j = 0; j < i; j++) {
                     Chord a = _items[i];
                     Chord b = _items[j];
-                    if (a.TerminatorVk == b.TerminatorVk && string.Equals(a.TriggerChars, b.TriggerChars, cmp)) {
+                    bool same;
+                    if (a.IsHotkey != b.IsHotkey) same = false;
+                    else if (a.IsHotkey) same = a.KeyVk == b.KeyVk && a.HotkeyMods == b.HotkeyMods;
+                    else same = a.TerminatorVk == b.TerminatorVk && string.Equals(a.TriggerChars, b.TriggerChars, cmp);
+                    if (same) {
                         Fail(i, "Row " + (i + 1) + " has the same sequence as row " + (j + 1) + " (" + Display(a) + ").");
                         return;
                     }

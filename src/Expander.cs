@@ -25,7 +25,8 @@ namespace Chords {
         }
 
         // ---- config -----------------------------------------------------------------
-        Chord[] _chords = new Chord[0];
+        Chord[] _chords = new Chord[0];      // text sequences (dd{tab} ...)
+        Chord[] _hotkeys = new Chord[0];     // modifier sequences ({ctrl}H ...)
         bool _caseSensitive;
 
         // ---- hook state (UI thread only) ---------------------------------------------
@@ -74,11 +75,16 @@ namespace Chords {
         public void SetConfig(Config config) {
             _caseSensitive = config != null && config.CaseSensitive;
             List<Chord> list = new List<Chord>();
+            List<Chord> hot = new List<Chord>();
             if (config != null && config.Chords != null) {
                 for (int i = 0; i < config.Chords.Count; i++) {
                     Chord c = config.Chords[i];
                     if (!c.Enabled) continue;
                     if (c.Error != null) continue;
+                    if (c.IsHotkey) {
+                        if (c.KeyVk != 0 && c.HotkeyMods != 0) hot.Add(c);
+                        continue;
+                    }
                     if (c.TerminatorVk == 0) continue;
                     if (string.IsNullOrEmpty(c.TriggerChars)) continue;
                     list.Add(c);
@@ -87,6 +93,7 @@ namespace Chords {
             // Longest trigger first so "dddd" wins over "dd".
             list.Sort(delegate(Chord a, Chord b) { return b.TriggerChars.Length.CompareTo(a.TriggerChars.Length); });
             _chords = list.ToArray();
+            _hotkeys = hot.ToArray();
         }
 
         public void Install() {
@@ -154,7 +161,7 @@ namespace Chords {
             return Native.CallNextHookEx(_hMouse, nCode, wParam, lParam);
         }
 
-        bool OnKeyUp(int vk) {
+        internal bool OnKeyUp(int vk) {
             if (_swallowVk != 0 && vk == _swallowVk) {
                 _swallowVk = 0;
                 return true;
@@ -169,6 +176,13 @@ namespace Chords {
                 return false;
             }
 
+            // Auto-repeat of a key we already swallowed stays swallowed and never fires twice.
+            // Any other key going down means the swallowed key is no longer held.
+            if (_swallowVk != 0) {
+                if (vk == _swallowVk) return true;
+                _swallowVk = 0;
+            }
+
             int now = Environment.TickCount;
             if (unchecked(now - _lastTick) > InactivityMs) ResetBuffer();
             _lastTick = now;
@@ -179,11 +193,17 @@ namespace Chords {
                 _lastForeground = fg;
             }
 
-            // Win+anything: system shortcut, never a trigger.
-            if (ModifierDown(Native.VK_LWIN) || ModifierDown(Native.VK_RWIN)) {
-                ResetBuffer();
-                return false;
-            }
+            bool shift = ModifierDown(Native.VK_SHIFT);
+            bool ctrl = ModifierDown(Native.VK_CONTROL);
+            bool alt = ModifierDown(Native.VK_MENU);
+            bool win = ModifierDown(Native.VK_LWIN) || ModifierDown(Native.VK_RWIN);
+            bool altGr = alt && ModifierDown(Native.VK_RMENU);   // AltGr arrives as Ctrl+right-Alt
+
+            uint mods = 0;
+            if (ctrl) mods |= Chord.ModCtrl;
+            if (alt) mods |= Chord.ModAlt;
+            if (shift) mods |= Chord.ModShift;
+            if (win) mods |= Chord.ModWin;
 
             // CapsLock and the modifier keys themselves do not break a sequence.
             if (vk == Native.VK_CAPITAL) {
@@ -192,10 +212,14 @@ namespace Chords {
             }
             if (IsModifierKey(vk)) return false;
 
-            bool shift = ModifierDown(Native.VK_SHIFT);
-            bool ctrl = ModifierDown(Native.VK_CONTROL);
-            bool alt = ModifierDown(Native.VK_MENU);
-            bool altGr = alt && ModifierDown(Native.VK_RMENU);   // AltGr arrives as Ctrl+right-Alt
+            // Hotkeys ({ctrl}H ...): the modifiers must match exactly; the key is swallowed.
+            if (mods != 0 && TryFireHotkey(vk, mods)) return true;
+
+            // Win+anything else: system shortcut, never a text trigger.
+            if (win) {
+                ResetBuffer();
+                return false;
+            }
 
             // Ctrl/Alt chords (copy, paste, Alt+Tab, menu accelerators ...) are real shortcuts.
             if ((ctrl || alt) && !altGr) {
@@ -289,15 +313,35 @@ namespace Chords {
                 int backspaces = CountEntries(chars.Length);
                 ResetBuffer();
                 _swallowVk = termVk;
-
-                Job job = new Job();
-                job.Backspaces = backspaces;
-                job.Replacement = c.Replacement;
-                job.Mode = c.Mode;
-                try { _jobs.Add(job); } catch { }
+                Queue(c, backspaces);
                 return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// If a hotkey chord matches this key and modifier mask exactly, enqueue it and return true.
+        /// Hotkeys replace nothing, so they never send Backspaces.
+        /// </summary>
+        bool TryFireHotkey(int vk, uint mods) {
+            Chord[] hot = _hotkeys;
+            for (int i = 0; i < hot.Length; i++) {
+                Chord c = hot[i];
+                if (c.KeyVk != vk || c.HotkeyMods != mods) continue;
+                ResetBuffer();
+                _swallowVk = vk;
+                Queue(c, 0);
+                return true;
+            }
+            return false;
+        }
+
+        void Queue(Chord c, int backspaces) {
+            Job job = new Job();
+            job.Backspaces = backspaces;
+            job.Replacement = c.Replacement;
+            job.Mode = c.Mode;
+            try { _jobs.Add(job); } catch { }
         }
 
         /// <summary>How many keystrokes produced the last <paramref name="units"/> UTF-16 units of the buffer.</summary>

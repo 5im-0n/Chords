@@ -75,8 +75,10 @@ namespace Chords {
             TestExpand();
             TestNeedsPaste();
             TestTailMatch();
+            TestHotkeyParsing();
             TestConfigRoundTrip();
             TestPipeline();
+            TestHotkeyPipeline();
 
             Console.WriteLine();
             Console.WriteLine(_failures == 0
@@ -256,6 +258,248 @@ namespace Chords {
             Check(!Expander.TailMatches(new StringBuilder("xxde"), "dd", false), "match: different tail");
             Check(!Expander.TailMatches(new StringBuilder("dd"), "", false), "match: empty trigger never matches");
             Check(Expander.TailMatches(new StringBuilder("hello world"), "world", false), "match: multi char");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestHotkeyParsing() {
+            Chord c = new Chord();
+            c.Sequence = "{ctrl}H";
+            c.Compile();
+            Check(c.Error == null, "hotkey: {ctrl}H compiles");
+            Check(c.IsHotkey, "hotkey: {ctrl}H is a hotkey");
+            Check(c.HotkeyMods == Chord.ModCtrl, "hotkey: {ctrl}H has only the ctrl modifier");
+            Check(c.KeyVk == 0x48, "hotkey: {ctrl}H key is H");
+            Check(c.TerminatorVk == 0 && c.TriggerChars == "", "hotkey: no text trigger or terminator");
+
+            c.Sequence = "{CTRL}{shift}n";
+            c.Compile();
+            Check(c.Error == null && c.IsHotkey, "hotkey: {CTRL}{shift}n compiles");
+            Check(c.HotkeyMods == (Chord.ModCtrl | Chord.ModShift), "hotkey: ctrl+shift modifiers");
+            Check(c.KeyVk == 'N', "hotkey: key is N");
+
+            c.Sequence = "{ctrl}{enter}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_RETURN, "hotkey: {ctrl}{enter} uses VK_RETURN");
+
+            c.Sequence = "{ctrl}{tab}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_TAB, "hotkey: {ctrl}{tab} uses VK_TAB");
+
+            c.Sequence = "{alt}{f4}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == 0x73 && c.HotkeyMods == Chord.ModAlt, "hotkey: {alt}{f4}");
+
+            c.Sequence = "{alt}f4";
+            c.Compile();
+            Check(c.Error != null, "hotkey: {alt}f4 without braces is rejected (two literal keys)");
+
+            c.Sequence = "{win}d";
+            c.Compile();
+            Check(c.Error == null && c.HotkeyMods == Chord.ModWin && c.KeyVk == 'D', "hotkey: {win}d");
+
+            c.Sequence = "{alt}{shift}1";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == '1' && c.HotkeyMods == (Chord.ModAlt | Chord.ModShift), "hotkey: {alt}{shift}1");
+
+            c.Sequence = "{ctrl}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: modifier without a key is rejected");
+
+            c.Sequence = "{ctrl}hh";
+            c.Compile();
+            Check(c.Error != null, "hotkey: two keys are rejected");
+
+            c.Sequence = "{ctrl}{shift}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: modifiers with no key are rejected");
+
+            c.Sequence = "{ctrl}h{tab}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: terminator after a hotkey is rejected");
+
+            c.Sequence = "{ctrl}{foo}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: unknown key name is rejected");
+
+            c.Sequence = "dd{tab}";
+            c.Compile();
+            Check(!c.IsHotkey && c.Error == null && c.TriggerChars == "dd", "hotkey: plain text sequence stays a text chord");
+
+            // arrow keys and their aliases --------------------------------
+            c.Sequence = "{ctrl}{up}";
+            c.Compile();
+            Check(c.Error == null && c.IsHotkey && c.KeyVk == Native.VK_UP && c.HotkeyMods == Chord.ModCtrl,
+                "hotkey: {ctrl}{up} uses the Up arrow");
+
+            c.Sequence = "{ctrl}{down}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_DOWN, "hotkey: {ctrl}{down} uses the Down arrow");
+
+            c.Sequence = "{ctrl}{keyup}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_UP, "hotkey: {ctrl}{keyup} is an alias for Up");
+
+            c.Sequence = "{ctrl}{keydown}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_DOWN, "hotkey: {ctrl}{keydown} is an alias for Down");
+
+            c.Sequence = "{ctrl}{arrowleft}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_LEFT, "hotkey: {ctrl}{arrowleft}");
+
+            c.Sequence = "{ctrl}{right}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_RIGHT, "hotkey: {ctrl}{right}");
+
+            c.Sequence = "{ctrl}{pgdn}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_NEXT, "hotkey: {ctrl}{pgdn}");
+
+            c.Sequence = "{ctrl}{delete}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_DELETE, "hotkey: {ctrl}{delete}");
+
+            // other key families ------------------------------------------
+            c.Sequence = "{ctrl}{num5}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_NUMPAD0 + 5, "hotkey: {ctrl}{num5} is numpad 5");
+
+            c.Sequence = "{ctrl}{numpad0}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_NUMPAD0, "hotkey: {ctrl}{numpad0}");
+
+            c.Sequence = "{alt}{kp9}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_NUMPAD9, "hotkey: {alt}{kp9}");
+
+            c.Sequence = "{ctrl}{prtsc}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_SNAPSHOT, "hotkey: {ctrl}{prtsc} is PrintScreen");
+
+            c.Sequence = "{ctrl}{capslock}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_CAPITAL, "hotkey: {ctrl}{capslock}");
+
+            c.Sequence = "{win}{mute}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_VOLUME_MUTE, "hotkey: {win}{mute} is Volume Mute");
+
+            c.Sequence = "{ctrl}{apps}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_APPS, "hotkey: {ctrl}{apps} is the Menu key");
+
+            c.Sequence = "{ctrl}{add}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == Native.VK_ADD, "hotkey: {ctrl}{add} is numpad plus");
+
+            c.Sequence = "{ctrl}{f12}";
+            c.Compile();
+            Check(c.Error == null && c.KeyVk == 0x7B, "hotkey: {ctrl}{f12}");
+
+            c.Sequence = "{ctrl}{f25}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: {ctrl}{f25} is rejected (F keys stop at 24)");
+
+            c.Sequence = "{ctrl}{nosuchkey}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: unknown named key is rejected");
+
+            c.Sequence = "{ctrl}{num}";
+            c.Compile();
+            Check(c.Error != null, "hotkey: {num} without a digit is rejected");
+
+            Eq("Ctrl+Up", Chord.DescribeHotkey(Chord.ModCtrl, Native.VK_UP), "hotkey: describe Ctrl+Up");
+            Eq("Ctrl+Down", Chord.DescribeHotkey(Chord.ModCtrl, Native.VK_DOWN), "hotkey: describe Ctrl+Down");
+            Eq("Ctrl+Alt+Delete", Chord.DescribeHotkey(Chord.ModCtrl | Chord.ModAlt, Native.VK_DELETE), "hotkey: describe Ctrl+Alt+Delete");
+            Eq("Ctrl+Num5", Chord.DescribeHotkey(Chord.ModCtrl, Native.VK_NUMPAD0 + 5), "hotkey: describe Ctrl+Num5");
+            Eq("Ctrl+PageDown", Chord.DescribeHotkey(Chord.ModCtrl, Native.VK_NEXT), "hotkey: describe Ctrl+PageDown");
+
+            // arrow hotkey through the pipeline ---------------------------
+            Config arrows = new Config();
+            Chord up = new Chord();
+            up.Sequence = "{ctrl}{up}";
+            up.Replacement = "^";
+            arrows.Chords.Add(up);
+            Chord down = new Chord();
+            down.Sequence = "{ctrl}{down}";
+            down.Replacement = "v";
+            arrows.Chords.Add(down);
+            arrows.Compile();
+            Check(arrows.Chords[0].Error == null && arrows.Chords[1].Error == null, "hotkey arrows: both compile");
+
+            Capture acap = new Capture();
+            Expander aex = NewTestExpander(arrows, acap);
+            aex.ModifierDown = delegate(int vk) { return vk == Native.VK_CONTROL; };
+
+            Check(aex.OnKeyDown(Native.VK_UP, 0x48), "hotkey arrows: Ctrl+Up is swallowed");
+            Check(acap.Wait(3000), "hotkey arrows: Ctrl+Up fires");
+            Eq("type:^", acap.Take(), "hotkey arrows: Ctrl+Up inserts ^");
+
+            Check(aex.OnKeyDown(Native.VK_DOWN, 0x50), "hotkey arrows: Ctrl+Down is swallowed");
+            Check(acap.Wait(3000), "hotkey arrows: Ctrl+Down fires");
+            Eq("type:v", acap.Take(), "hotkey arrows: Ctrl+Down inserts v");
+
+            // plain Up arrow (no modifiers) is not a hotkey and passes through
+            aex.ModifierDown = delegate { return false; };
+            Check(!aex.OnKeyDown(Native.VK_UP, 0x48), "hotkey arrows: plain Up passes through");
+
+            Eq("Ctrl+H", Chord.DescribeHotkey(Chord.ModCtrl, 'H'), "hotkey: describe Ctrl+H");
+            Eq("Ctrl+Shift+N", Chord.DescribeHotkey(Chord.ModCtrl | Chord.ModShift, 'N'), "hotkey: describe Ctrl+Shift+N");
+            Eq("Win+D", Chord.DescribeHotkey(Chord.ModWin, 'D'), "hotkey: describe Win+D");
+        }
+
+        // ------------------------------------------------------------------
+
+        static void TestHotkeyPipeline() {
+            Config cfg = new Config();
+            Chord h = new Chord();
+            h.Sequence = "{ctrl}H";
+            h.Replacement = "\u2764";
+            cfg.Chords.Add(h);
+            Chord t = new Chord();
+            t.Sequence = "dd{tab}";
+            t.Replacement = "text";
+            cfg.Chords.Add(t);
+            cfg.Compile();
+            Check(cfg.Chords[0].Error == null, "hotkey pipeline: chord compiles");
+
+            Capture cap = new Capture();
+            Expander ex = NewTestExpander(cfg, cap);
+            int scanH = (int)Native.MapVirtualKey(0x48, Native.MAPVK_VK_TO_VSC);
+
+            // without Ctrl the key is ordinary text
+            Check(!ex.OnKeyDown(0x48, scanH), "hotkey pipeline: plain H passes through");
+            Check(cap.Take() == "", "hotkey pipeline: nothing fires without the modifier");
+
+            // Ctrl down: swallowed, heart inserted, no backspaces
+            ex.ModifierDown = delegate(int vk) { return vk == Native.VK_CONTROL; };
+            Check(ex.OnKeyDown(0x48, scanH), "hotkey pipeline: Ctrl+H is swallowed");
+            Check(cap.Wait(3000), "hotkey pipeline: Ctrl+H fires");
+            Eq("type:\u2764", cap.Take(), "hotkey pipeline: heart inserted with no backspaces");
+
+            // holding the key must not fire repeatedly
+            Check(ex.OnKeyDown(0x48, scanH), "hotkey pipeline: repeated keydown stays swallowed");
+            Check(!cap.Wait(300), "hotkey pipeline: repeat does not fire again");
+            Check(cap.Take() == "", "hotkey pipeline: no output for the repeat");
+
+            // release, then press with Ctrl+Shift: modifiers do not match, so nothing happens
+            Check(ex.OnKeyUp(0x48), "hotkey pipeline: keyup swallowed");
+            ex.ModifierDown = delegate(int vk) { return vk == Native.VK_CONTROL || vk == Native.VK_SHIFT; };
+            Check(!ex.OnKeyDown(0x48, scanH), "hotkey pipeline: Ctrl+Shift+H passes through");
+            Check(!cap.Wait(300), "hotkey pipeline: Ctrl+Shift+H does not fire");
+            Check(cap.Take() == "", "hotkey pipeline: no output for the extra modifier");
+
+            // Ctrl alone with the text chord's Tab must not fire the text chord either
+            ex.ModifierDown = delegate(int vk) { return vk == Native.VK_CONTROL; };
+            Check(!ex.OnKeyDown(Native.VK_TAB, 0x0F), "hotkey pipeline: Ctrl+Tab passes through");
+
+            // the text chord still works without modifiers
+            ex.ModifierDown = delegate { return false; };
+            TypeString(ex, "dd");
+            Check(Commit(ex, Native.VK_TAB), "hotkey pipeline: text chord still fires");
+            Check(cap.Wait(3000), "hotkey pipeline: text chord produced output");
+            Eq("bs:2|type:text", cap.Take(), "hotkey pipeline: text chord unchanged");
         }
 
         // ------------------------------------------------------------------

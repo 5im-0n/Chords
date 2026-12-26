@@ -52,6 +52,25 @@ static class HookE2E {
         foreach (char c in upper) TapVk((byte)c);
     }
 
+    /// <summary>Holds Ctrl, taps the key, releases Ctrl — a real Ctrl+key combination.</summary>
+    static void PressWithCtrl(byte vk) {
+        PressWithCtrlExt(vk, false);
+    }
+
+    /// <summary>Same, but marks the key as an extended key (arrow keys, Insert, Delete, Home, End, ...).</summary>
+    static void PressWithCtrlExt(byte vk, bool extended) {
+        uint down = extended ? 1u : 0u;   // KEYEVENTF_EXTENDEDKEY
+        uint up = extended ? 3u : 2u;     // KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+        keybd_event(0x11, 0, 0, UIntPtr.Zero);          // Ctrl down
+        Thread.Sleep(40);
+        keybd_event(vk, 0, down, UIntPtr.Zero);
+        Thread.Sleep(20);
+        keybd_event(vk, 0, up, UIntPtr.Zero);
+        Thread.Sleep(40);
+        keybd_event(0x11, 0, 2, UIntPtr.Zero);          // Ctrl up
+        Thread.Sleep(40);
+    }
+
     /// <summary>Writes a chords.json with the given (sequence, replacement) pairs into <paramref name="dir"/>.</summary>
     static void WriteConfig(string dir, string[][] pairs) {
         StringBuilder sb = new StringBuilder();
@@ -182,6 +201,46 @@ static class HookE2E {
             Pump(500);
             got = tb.Text;
             Check(got == afterReload + "zz\t", "chord removed from the file is no longer active (got \"" + Show(got) + "\")");
+
+            // ---- a modifier sequence as a hotkey: Ctrl+H -> heart ---------------------
+            string beforeHotkey = got;
+            WriteConfig(configDir, new string[][] {
+                new string[] { "dd{tab}", "{date}" },
+                new string[] { "{ctrl}H", "\u2764" }
+            });
+            Pump(2600);   // reload
+            PressWithCtrl(0x48);
+            Pump(800);
+            got = tb.Text;
+            Check(got == beforeHotkey + "\u2764",
+                "hotkey {ctrl}H from the config fires and inserts the heart (got \"" + Show(got) + "\")");
+
+            // without Ctrl the same key is ordinary text again
+            TypeVk("H");
+            Pump(400);
+            got = tb.Text;
+            Check(got == beforeHotkey + "\u2764h", "plain H still types normally (got \"" + Show(got) + "\")");
+
+            // ---- arrow keys as hotkeys: Ctrl+Down -> "down!" ---------------------------
+            string beforeDown = got;
+            WriteConfig(configDir, new string[][] {
+                new string[] { "dd{tab}", "{date}" },
+                new string[] { "{ctrl}{down}", "down!" },
+                new string[] { "{ctrl}H", "\u2764" }
+            });
+            Pump(2600);   // reload
+            PressWithCtrlExt(0x28 /* VK_DOWN */, true);
+            Pump(800);
+            got = tb.Text;
+            Check(got == beforeDown + "down!", "Ctrl+Down (extended arrow key) fires the hotkey (got \"" + Show(got) + "\")");
+
+            // the arrow key without Ctrl is not intercepted: it must not insert anything
+            // and the text box content stays the same (caret just moves)
+            string beforePlainArrow = tb.Text;
+            keybd_event(0x28, 0, 1, UIntPtr.Zero);
+            keybd_event(0x28, 0, 3, UIntPtr.Zero);
+            Pump(400);
+            Check(tb.Text == beforePlainArrow, "plain Down arrow passes through without changing text");
         } catch (Exception ex) {
             Console.WriteLine("ERROR " + ex);
             _failures++;

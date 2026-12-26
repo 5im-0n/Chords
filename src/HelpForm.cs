@@ -93,7 +93,9 @@ namespace Chords {
 
             Add("Sequences\n", _heading);
             Gap();
-            P("A sequence is the characters you type, followed by exactly one terminator token:");
+            P("There are two kinds of sequence: typed text with a terminator (below), and hotkeys (next section).");
+            Gap();
+            P("A text sequence is the characters you type, followed by exactly one terminator token:");
             C("{tab}      the Tab key");
             C("{enter}    the Enter key  ({return} works too)");
             C("{space}    the Space bar");
@@ -111,6 +113,43 @@ namespace Chords {
             B("Two chords with the same sequence are rejected when you press Save.");
             B("Shortcuts (Ctrl, Alt, Win), mouse clicks, arrow keys, Esc/Delete, dead-key accents and switching " +
               "windows reset the buffer.");
+            Gap();
+
+            Add("Hotkeys (modifier sequences)\n", _heading);
+            Gap();
+            P("A sequence that starts with a modifier token is a key combination instead of typed text. " +
+              "The key is swallowed, nothing is erased, and the replacement is inserted at the caret:");
+            C("{ctrl}H            Ctrl+H        \u2192  \u2764");
+            C("{ctrl}{shift}n    Ctrl+Shift+N");
+            C("{alt}{f4}         Alt+F4");
+            C("{win}d            Win+D");
+            C("{ctrl}{enter}     Ctrl+Enter");
+            Gap();
+            C("{ctrl}{up}       Ctrl+Up        {ctrl}{down}   Ctrl+Down");
+            C("{ctrl}{pgdn}     Ctrl+PageDown  {ctrl}{delete} Ctrl+Delete");
+            C("{ctrl}{num5}     Ctrl+numpad 5  {alt}{prtsc}   Alt+PrintScreen");
+            Gap();
+            B("Modifiers: {ctrl}, {alt}, {shift}, {win} ({control} and {windows} also work).");
+            B("The key comes last and is either a single character (a letter, a digit, punctuation) or a named key:");
+            C("{enter} {tab} {space} {backspace} {delete} {insert} {esc}");
+            C("{up} {down} {left} {right} {home} {end} {pageup} {pagedown}");
+            C("{printscreen} {pause} {capslock} {numlock} {scrolllock} {apps}");
+            C("{f1} \u2026 {f24}");
+            C("{num0} \u2026 {num9} {decimal} {add} {subtract} {multiply} {divide}");
+            C("{mute} {volumedown} {volumeup} {playpause} {medianext} {mediaprev} {mediastop}");
+            C("{browserback} {browserforward} {browserrefresh} {browserhome} \u2026");
+            B("Aliases: {keyup}/{keydown}/{arrowup}/{arrowdown}/{arrowleft}/{arrowright} for the arrow keys, " +
+              "{pgup}/{pgdn}, {del}, {ins}, {prtsc}, {esc}; {numpad0}/{kp0} also work for the numpad, and " +
+              "{plus}/{minus}/{star}/{div} for its operators.");
+            B("No terminator is needed for a hotkey \u2014 pressing the key is what fires it. A terminator after a key " +
+              "is rejected.");
+            B("The modifiers must match exactly: {ctrl}H fires for Ctrl+H but not for Ctrl+Shift+H or Ctrl+Alt+H.");
+            B("The modifier keys themselves still reach the application (apps ignore a bare Ctrl); only the final key " +
+              "is swallowed, so the hotkey does not also reach the app that would have handled it.");
+            B("Because a hotkey is global, it takes the combination away from every other application.");
+            B("Punctuation that needs Shift on your layout (for example + or ?) brings Shift along automatically.");
+            B("Two hotkeys with the same combination are rejected when you press Save, and a hotkey cannot have " +
+              "plain characters before the key: {ctrl}ab is an error.");
             Gap();
 
             Add("Replacement text\n", _heading);
@@ -154,6 +193,7 @@ namespace Chords {
             C("mail{tab}    simon@example.com");
             C("dt{enter}    {date:yyyy-MM-dd} {time:HH:mm}");
             C("sig{enter}   Saluti,{cursor}{newline}Simon     \u2192  caret ends after the comma");
+            C("{ctrl}H      \u2764                                \u2192  hotkey, no terminator needed");
             Gap();
 
             Add("Limits worth knowing\n", _heading);
@@ -163,6 +203,8 @@ namespace Chords {
             B("Erasing the typed trigger uses Backspace, so it depends on the application handling Backspace normally.");
             B("While an input method (IME) is composing text, triggers are not recognised.");
             B("Paste-mode chords replace the clipboard for about a third of a second and then restore it.");
+            B("A hotkey is global: the focused application never sees the combination, so its own shortcut for it " +
+              "stops working.");
             Gap();
         }
     }
