@@ -17,8 +17,22 @@ namespace Chords {
         DateTime _lastWrite;
         long _lastLength;
 
+        // Updates: a once-a-day check on a worker thread, an install on a worker thread, and the
+        // swap itself on the UI thread (the 1 s timer below is the pump for all of it).
+        static readonly TimeSpan CheckEvery = TimeSpan.FromHours(24);
+        readonly UpdateSettings _updateSettings;
+        readonly object _updateGate = new object();
+        volatile bool _updateChecking;
+        volatile bool _updateInstalling;
+        ReleaseInfo _updateFound;     // written by the check thread, picked up by UpdateTick
+        string _updateError;          // written by the install thread, ditto
+        bool _updateStaged;           // the new exe is in place as Chords.exe.new
+        ReleaseInfo _available;       // a newer release the user has neither installed nor ignored
+        EditorForm _editor;           // the open editor, if any
+
         public TrayApp() {
             _config = Config.Load();
+            _updateSettings = UpdateSettings.Load();
             RememberConfigFile();
 
             _expander = new Expander(_config);
@@ -54,6 +68,7 @@ namespace Chords {
             _icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;   // NotifyIcon.Text is limited to 63 chars
             _icon.ContextMenuStrip = menu;
             _icon.DoubleClick += OnEdit;
+            _icon.BalloonTipClicked += OnEdit;   // "Chords vX is available" balloon opens the editor
             _icon.Visible = true;
 
             if (_config.LoadError != null) {
@@ -76,8 +91,10 @@ namespace Chords {
             _editing = true;
             _expander.Enabled = false;   // do not expand while the editor has focus
             try {
-                using (EditorForm f = new EditorForm(_config)) {
+                using (EditorForm f = new EditorForm(_config, _available != null ? MakeUpdatePrompt() : null)) {
+                    _editor = f;
                     f.ShowDialog();
+                    _editor = null;
                     if (f.Saved && f.Result != null) {
                         try {
                             f.Result.Save();
@@ -91,8 +108,10 @@ namespace Chords {
                     }
                 }
             } finally {
+                _editor = null;
                 _expander.Enabled = true;
                 _editing = false;
+                UpdateTick();   // an install that was waiting for the editor can go ahead now
             }
         }
 
@@ -123,6 +142,7 @@ namespace Chords {
         }
 
         void OnReloadTick(object sender, EventArgs e) {
+            UpdateTick();           // checks, installs and the final swap run on their own schedule
             if (_editing) return;   // never swap the config out from under the editor
             try {
                 FileInfo fi = new FileInfo(Config.FilePath);
@@ -141,6 +161,138 @@ namespace Chords {
             } catch {
                 // keep the current chords on any I/O problem; the next change will be retried
             }
+        }
+
+        // ------------------------------------------------------------------ updates
+
+        /// <summary>
+        /// Runs on the UI thread once a second: picks up results from the worker threads, starts
+        /// the daily check, and performs the swap once an install is staged and no editor is open.
+        /// </summary>
+        void UpdateTick() {
+            RemoveOldExe();
+
+            ReleaseInfo found = null;
+            string failure = null;
+            bool staged;
+            lock (_updateGate) {
+                found = _updateFound;
+                _updateFound = null;
+                failure = _updateError;
+                _updateError = null;
+                staged = _updateStaged;
+            }
+
+            if (failure != null) {
+                _updateInstalling = false;
+                ReportUpdateFailure(failure);
+            }
+            if (found != null) OnUpdateFound(found);
+            if (staged && !_editing) {
+                SwapAndRestart();
+                return;
+            }
+
+            // one check a day; the first one right after start
+            if (!_updateChecking && !_updateInstalling && _available == null &&
+                DateTime.UtcNow - _updateSettings.LastCheckUtc >= CheckEvery) {
+                StartUpdateCheck();
+            }
+        }
+
+        void StartUpdateCheck() {
+            _updateChecking = true;
+            _updateSettings.LastCheckUtc = DateTime.UtcNow;   // even a failed check counts: next try tomorrow
+            _updateSettings.Save();
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                ReleaseInfo rel = null;
+                try { rel = UpdateChecker.Check(AppVersion.Display); } catch { }
+                lock (_updateGate) {
+                    _updateFound = rel;
+                    _updateChecking = false;
+                }
+            });
+        }
+
+        void OnUpdateFound(ReleaseInfo rel) {
+            if (rel.Tag == _updateSettings.SkippedVersion) return;   // "Ignore this version"
+            _available = rel;
+            if (_updateSettings.AutoUpdate) {
+                StartUpdateInstall();
+                return;
+            }
+            if (_editing) {
+                // the editor is already open: show the bar right away instead of a balloon
+                if (_editor != null) _editor.ShowUpdate(MakeUpdatePrompt());
+                return;
+            }
+            _icon.ShowBalloonTip(8000, "Chords " + rel.Tag + " is available",
+                "Click here to open the editor and update.", ToolTipIcon.Info);
+        }
+
+        void StartUpdateInstall() {
+            if (_available == null || _updateInstalling || _updateStaged) return;
+            ReleaseInfo rel = _available;
+            _updateInstalling = true;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                string error = null;
+                try { UpdateInstaller.Stage(rel, null); } catch (Exception ex) { error = ex.Message; }
+                lock (_updateGate) {
+                    _updateInstalling = false;
+                    if (error != null) _updateError = error;
+                    else _updateStaged = true;
+                }
+            });
+        }
+
+        UpdatePrompt MakeUpdatePrompt() {
+            UpdatePrompt p = new UpdatePrompt();
+            p.Release = _available;
+            p.AutoUpdate = _updateSettings.AutoUpdate;
+            p.Install = delegate { StartUpdateInstall(); };
+            p.AutoUpdateChanged = delegate(bool on) {
+                _updateSettings.AutoUpdate = on;
+                _updateSettings.Save();
+            };
+            p.Ignore = delegate {
+                if (_available == null) return;
+                _updateSettings.SkippedVersion = _available.Tag;
+                _updateSettings.Save();
+                _available = null;
+            };
+            return p;
+        }
+
+        void SwapAndRestart() {
+            try {
+                UpdateInstaller.SwapAndRestart();
+            } catch (Exception ex) {
+                lock (_updateGate) { _updateStaged = false; }
+                ReportUpdateFailure(ex.Message);
+                return;
+            }
+            OnCloseClick(null, EventArgs.Empty);   // tray icon, hook and the single-instance mutex go with it
+        }
+
+        void ReportUpdateFailure(string message) {
+            string tag = _available != null ? _available.Tag : "the update";
+            string url = _available != null && !string.IsNullOrEmpty(_available.HtmlUrl)
+                ? _available.HtmlUrl
+                : "https://github.com/5im-0n/Chords/releases";
+            MessageBox.Show("Chords could not install " + tag + ".\r\n\r\n" + message +
+                            "\r\n\r\nYou can download it from " + url,
+                "Chords", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        /// <summary>
+        /// Chords.exe.old is the previous version, still held by the process that just exited:
+        /// try again every tick until Windows lets it go.
+        /// </summary>
+        static void RemoveOldExe() {
+            try {
+                string old = Application.ExecutablePath + ".old";
+                if (File.Exists(old)) File.Delete(old);
+            } catch { }
         }
 
         void OnStartupClick(object sender, EventArgs e) {

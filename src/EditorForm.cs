@@ -24,10 +24,25 @@ namespace Chords {
         Button _cancel;
         Label _status;
 
+        // Update bar (hidden until a newer release is known), see ShowUpdate below
+        const int UpdateBarHeight = 40;
+        Panel _updateBar;
+        Label _updateLabel;
+        Button _updateNow;
+        CheckBox _updateAuto;
+        CheckBox _updateIgnore;
+        UpdatePrompt _updatePrompt;
+        bool _updateBusy;
+        Control[] _bottomRow;      // anchored Bottom: move with the window's bottom edge
+        Control[] _stretching;     // anchored Top|Bottom: stretch with it
+
         public Config Result;
         public bool Saved;
 
-        public EditorForm(Config config) {
+        public EditorForm(Config config) : this(config, null) {
+        }
+
+        public EditorForm(Config config, UpdatePrompt update) {
             _caseSensitive = config != null && config.CaseSensitive;
             if (config != null && config.Chords != null) {
                 for (int i = 0; i < config.Chords.Count; i++) _items.Add(config.Chords[i].Clone());
@@ -44,6 +59,8 @@ namespace Chords {
             } else {
                 LoadEditors(-1);
             }
+
+            if (update != null) ShowUpdate(update);
         }
 
         // ------------------------------------------------------------------ UI
@@ -158,11 +175,46 @@ namespace Chords {
             _cancel.DialogResult = DialogResult.Cancel;
             _cancel.Click += OnCancelClick;
 
+            // The update bar sits under the Save/Cancel row once the window has been grown for it
+            // (SetUpdateBarVisible); its controls are created now so the form's DPI scaling covers them.
+            _updateBar = new Panel();
+            _updateBar.Location = new Point(12, 464);
+            _updateBar.Size = new Size(756, 26);
+            _updateBar.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            _updateBar.Visible = false;
+
+            _updateLabel = new Label();
+            _updateLabel.AutoSize = true;
+            _updateLabel.Location = new Point(0, 5);
+
+            _updateNow = new Button();
+            _updateNow.Text = "Update now";
+            _updateNow.Location = new Point(176, 1);
+            _updateNow.Size = new Size(88, 24);
+            _updateNow.Click += OnUpdateNowClick;
+
+            _updateAuto = new CheckBox();
+            _updateAuto.Text = "Update automatically";
+            _updateAuto.AutoSize = true;
+            _updateAuto.Location = new Point(272, 3);
+            _updateAuto.Click += OnUpdateAutoClick;
+
+            _updateIgnore = new CheckBox();
+            _updateIgnore.Text = "Ignore this version";
+            _updateIgnore.AutoSize = true;
+            _updateIgnore.Location = new Point(430, 3);
+            _updateIgnore.Click += OnUpdateIgnoreClick;
+
+            _updateBar.Controls.AddRange(new Control[] { _updateLabel, _updateNow, _updateAuto, _updateIgnore });
+
             AcceptButton = _save;
             CancelButton = _cancel;
 
+            _bottomRow = new Control[] { _add, _remove, _help, l3, _mode, _status, _save, _cancel };
+            _stretching = new Control[] { _list, _rep };
+
             Controls.AddRange(new Control[] {
-                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _save, _cancel
+                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _save, _cancel, _updateBar
             });
         }
 
@@ -283,6 +335,82 @@ namespace Chords {
         void OnModeChanged(object sender, EventArgs e) {
             if (_loading || _current < 0 || _current >= _items.Count) return;
             _items[_current].Mode = IndexMode(_mode.SelectedIndex);
+        }
+
+        // ------------------------------------------------------------------ update bar
+
+        /// <summary>
+        /// Shows "Chords vX.Y.Z is available" with Update now, Update automatically and Ignore this
+        /// version. The window grows by one strip; everything above the bar stays exactly as it was.
+        /// </summary>
+        internal void ShowUpdate(UpdatePrompt prompt) {
+            if (prompt == null || prompt.Release == null || IsDisposed) return;
+            _updatePrompt = prompt;
+            _updateBusy = false;
+            _updateLabel.Text = "Chords " + prompt.Release.Tag + " is available";
+            _updateAuto.Checked = prompt.AutoUpdate;
+            _updateIgnore.Checked = false;
+            _updateNow.Visible = true;
+            _updateAuto.Visible = true;
+            _updateIgnore.Visible = true;
+            _updateNow.Enabled = true;
+            _updateAuto.Enabled = true;
+            _updateIgnore.Enabled = true;
+            SetUpdateBarVisible(true);
+        }
+
+        void SetUpdateBarVisible(bool on) {
+            if (_updateBar == null || _updateBar.Visible == on) return;
+            int delta = ScalePx(UpdateBarHeight);
+            if (on) {
+                ClientSize = new Size(ClientSize.Width, ClientSize.Height + delta);
+                MinimumSize = new Size(MinimumSize.Width, MinimumSize.Height + delta);
+                // The anchors just pushed the bottom row down by delta: put it back and undo the
+                // stretch, so the bar gets the new strip at the very bottom.
+                for (int i = 0; i < _bottomRow.Length; i++) _bottomRow[i].Top -= delta;
+                for (int i = 0; i < _stretching.Length; i++) _stretching[i].Height -= delta;
+                _updateBar.Location = new Point(ScalePx(12), ClientSize.Height - ScalePx(36));
+                _updateBar.Visible = true;
+            } else {
+                _updateBar.Visible = false;
+                ClientSize = new Size(ClientSize.Width, ClientSize.Height - delta);
+                MinimumSize = new Size(MinimumSize.Width, MinimumSize.Height - delta);
+                for (int i = 0; i < _bottomRow.Length; i++) _bottomRow[i].Top += delta;
+                for (int i = 0; i < _stretching.Length; i++) _stretching[i].Height += delta;
+            }
+        }
+
+        int ScalePx(int px) {
+            return (int)Math.Round(px * AutoScaleFactor.Height);
+        }
+
+        void OnUpdateNowClick(object sender, EventArgs e) {
+            BeginUpdateInstall();
+        }
+
+        void OnUpdateAutoClick(object sender, EventArgs e) {
+            if (_updatePrompt == null) return;
+            bool on = _updateAuto.Checked;
+            if (_updatePrompt.AutoUpdateChanged != null) _updatePrompt.AutoUpdateChanged(on);
+            if (on) BeginUpdateInstall();   // turning it on while an update is on offer applies it now
+        }
+
+        void OnUpdateIgnoreClick(object sender, EventArgs e) {
+            if (_updatePrompt == null) return;
+            if (_updatePrompt.Ignore != null) _updatePrompt.Ignore();
+            _updatePrompt = null;
+            SetUpdateBarVisible(false);
+        }
+
+        void BeginUpdateInstall() {
+            if (_updatePrompt == null || _updateBusy) return;
+            _updateBusy = true;
+            // The download starts now; the swap itself waits until this window is closed.
+            _updateNow.Visible = false;
+            _updateAuto.Visible = false;
+            _updateIgnore.Visible = false;
+            _updateLabel.Text = "Chords " + _updatePrompt.Release.Tag + " will be installed when you close this window";
+            if (_updatePrompt.Install != null) _updatePrompt.Install();
         }
 
         // ------------------------------------------------------------------ help

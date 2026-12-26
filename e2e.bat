@@ -37,6 +37,29 @@ if errorlevel 1 exit /b 1
   "%ROOT%tools\HookE2E.cs"
 if errorlevel 1 exit /b 1
 
+echo == building the two stamped versions for the update check ==
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\MakeVersion.ps1" -Version v0.0.1 -Out "%ROOT%bin\test\upd-old\Version.g.cs"
+if errorlevel 1 exit /b 1
+"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 /define:CHORDS_TEST ^
+  /out:"%ROOT%bin\test\upd-old\Chords.exe" ^
+  /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
+  "%ROOT%src\*.cs" "%ROOT%bin\test\upd-old\Version.g.cs"
+if errorlevel 1 exit /b 1
+
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\MakeVersion.ps1" -Version v0.0.2 -Out "%ROOT%bin\test\upd-new\Version.g.cs"
+if errorlevel 1 exit /b 1
+"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 /define:CHORDS_TEST ^
+  /out:"%ROOT%bin\test\upd-new\Chords.exe" ^
+  /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
+  "%ROOT%src\*.cs" "%ROOT%bin\test\upd-new\Version.g.cs"
+if errorlevel 1 exit /b 1
+
+"%CSC%" /nologo /target:exe /codepage:65001 ^
+  /out:"%ROOT%bin\test\update-e2e.exe" ^
+  /r:System.dll ^
+  "%ROOT%tools\UpdateE2E.cs"
+if errorlevel 1 exit /b 1
+
 echo.
 echo == injection checks: SendInput and clipboard ==
 "%ROOT%bin\test\injectcheck.exe"
@@ -48,12 +71,21 @@ echo == hook end-to-end: Chords-test.exe + harness ==
 set "RC2=%errorlevel%"
 
 echo.
+echo == update end-to-end: local release feed, swap and restart ==
+"%ROOT%bin\test\update-e2e.exe" "%ROOT%bin\test\upd-old\Chords.exe" "%ROOT%bin\test\upd-new\Chords.exe"
+set "RC3=%errorlevel%"
+
+echo.
 if not "%RC1%"=="0" (
   echo Injection checks FAILED ^(exit code %RC1%^).
   exit /b 1
 )
 if not "%RC2%"=="0" (
   echo Hook end-to-end FAILED ^(exit code %RC2%^).
+  exit /b 1
+)
+if not "%RC3%"=="0" (
+  echo Update end-to-end FAILED ^(exit code %RC3%^).
   exit /b 1
 )
 echo All end-to-end checks passed.

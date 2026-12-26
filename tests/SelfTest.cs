@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Threading;
 
@@ -79,6 +80,7 @@ namespace Chords {
             TestConfigRoundTrip();
             TestPipeline();
             TestHotkeyPipeline();
+            TestUpdate();
 
             Console.WriteLine();
             Console.WriteLine(_failures == 0
@@ -723,6 +725,110 @@ namespace Chords {
             TypeString(ex2, "ddd");               // produces lowercase 'd' on every layout
             Check(!Commit(ex2, Native.VK_TAB), "pipeline: case-sensitive mismatch does not fire");
             Check(cap2.Take() == "", "pipeline: no output for case-sensitive mismatch");
+        }
+
+        // ------------------------------------------------------------------ updates
+
+        static void TestUpdate() {
+            // --- which version is newer than which --------------------------------------
+            Check(SemVer.IsNewer("v0.0.1", "v0.0.2"), "update: v0.0.2 is newer than v0.0.1");
+            Check(SemVer.IsNewer("v0.0.9", "v0.0.10"), "update: compared as numbers, not text (0.0.10 > 0.0.9)");
+            Check(SemVer.IsNewer("v0.0.99", "v0.1.0"), "update: minor beats patch");
+            Check(SemVer.IsNewer("v0.9.9", "v1.0.0"), "update: major beats minor");
+            Check(!SemVer.IsNewer("v0.0.2", "v0.0.2"), "update: the same version is not newer");
+            Check(!SemVer.IsNewer("v0.0.2", "v0.0.1"), "update: an older release is not newer");
+            Check(!SemVer.IsNewer("v0.0.1-dirty", "v9.9.9"), "update: a dirty local build never updates");
+            Check(!SemVer.IsNewer("v0.0.1-3-g1a2b3c4", "v9.9.9"), "update: a git-describe build never updates");
+            Check(!SemVer.IsNewer("dev", "v9.9.9"), "update: a 'dev' build never updates");
+            Check(!SemVer.IsNewer("v0.0.1", "v0.0.2-beta"), "update: a prerelease tag is not a release version");
+            Check(!SemVer.IsNewer("v0.0.1", "latest"), "update: a garbage tag is not newer");
+            Check(SemVer.IsNewer("0.0.1", "v0.0.2"), "update: the leading v is optional");
+
+            int a, b, c;
+            Check(SemVer.TryParse("v1.2.3", out a, out b, out c) && a == 1 && b == 2 && c == 3, "update: v1.2.3 parses");
+            Check(!SemVer.TryParse("v1.2", out a, out b, out c), "update: v1.2 does not parse");
+            Check(!SemVer.TryParse("", out a, out b, out c), "update: an empty tag does not parse");
+            Check(!SemVer.TryParse("v1.2.3.4", out a, out b, out c), "update: four-part tags do not parse");
+
+            // --- the /releases/latest response -------------------------------------------
+            string json =
+                "{\n" +
+                "  \"tag_name\": \"v0.0.2\",\n" +
+                "  \"draft\": false,\n" +
+                "  \"prerelease\": false,\n" +
+                "  \"html_url\": \"https://github.com/5im-0n/Chords/releases/tag/v0.0.2\",\n" +
+                "  \"body\": \"notes\",\n" +
+                "  \"assets\": [\n" +
+                "    { \"name\": \"Chords-v0.0.2.zip\", \"size\": 90000, \"browser_download_url\": \"https://github.com/5im-0n/Chords/releases/download/v0.0.2/Chords-v0.0.2.zip\" },\n" +
+                "    { \"name\": \"Chords-v0.0.2.exe\", \"size\": 87552, \"digest\": \"sha256:1854F96239B5D549DA18ECC74AA10C04376A56E7B40A54B265773315A8AE67C9\", \"browser_download_url\": \"https://github.com/5im-0n/Chords/releases/download/v0.0.2/Chords-v0.0.2.exe\" }\n" +
+                "  ]\n" +
+                "}";
+            ReleaseInfo rel = ReleaseInfo.Parse(json);
+            Check(rel != null, "update: release JSON parses");
+            if (rel != null) {
+                Eq("v0.0.2", rel.Tag, "update: tag_name");
+                Eq("https://github.com/5im-0n/Chords/releases/download/v0.0.2/Chords-v0.0.2.exe", rel.ExeUrl,
+                    "update: the exe asset is picked by name");
+                Eq("1854f96239b5d549da18ecc74aa10c04376a56e7b40a54b265773315a8ae67c9", rel.Sha256,
+                    "update: digest prefix stripped and lowercased");
+                Check(rel.Size == 87552, "update: asset size");
+                Eq("https://github.com/5im-0n/Chords/releases/tag/v0.0.2", rel.HtmlUrl, "update: html_url");
+            }
+            Check(ReleaseInfo.Parse(json.Replace("\"draft\": false", "\"draft\": true")) == null, "update: draft releases are ignored");
+            Check(ReleaseInfo.Parse(json.Replace("\"prerelease\": false", "\"prerelease\": true")) == null, "update: prereleases are ignored");
+            Check(ReleaseInfo.Parse(json.Replace("Chords-v0.0.2.exe", "SomethingElse.exe")) == null,
+                "update: a release without the exe asset is ignored");
+            ReleaseInfo noDigest = ReleaseInfo.Parse(json.Replace(
+                "sha256:1854F96239B5D549DA18ECC74AA10C04376A56E7B40A54B265773315A8AE67C9", "not-a-digest"));
+            Check(noDigest != null && noDigest.Sha256 == null, "update: a malformed digest becomes null (install refuses)");
+
+            bool threw = false;
+            try { ReleaseInfo.Parse("[]"); } catch (FormatException) { threw = true; }
+            Check(threw, "update: a non-object response is rejected");
+
+            // --- download address rules ---------------------------------------------------
+            Check(UpdateSource.IsAllowedUrl("https://github.com/5im-0n/Chords/releases/download/v0.0.2/Chords-v0.0.2.exe"),
+                "update: github.com over https is allowed");
+            Check(!UpdateSource.IsAllowedUrl("http://github.com/5im-0n/Chords/releases/download/v0.0.2/Chords-v0.0.2.exe"),
+                "update: plain http is refused");
+            Check(!UpdateSource.IsAllowedUrl("https://evil.example/Chords.exe"), "update: another host is refused");
+            Check(!UpdateSource.IsAllowedUrl("https://github.com.evil.example/Chords.exe"), "update: a look-alike host is refused");
+            Check(!UpdateSource.IsAllowedUrl("file:///C:/Chords.exe"), "update: file URLs are refused");
+            Check(!UpdateSource.IsAllowedUrl(""), "update: an empty URL is refused");
+            Check(!UpdateSource.IsAllowedUrl("http://127.0.0.1:9/Chords.exe"), "update: loopback is refused outside test mode");
+
+            // --- update.json, in a scratch folder so the real settings are never touched ---
+            string previous = Environment.GetEnvironmentVariable("CHORDS_CONFIG_DIR");
+            string dir = Path.Combine(Path.GetTempPath(), "chords-selftest-" + Guid.NewGuid().ToString("N"));
+            try {
+                Environment.SetEnvironmentVariable("CHORDS_CONFIG_DIR", dir);
+                Check(UpdateSettings.FilePath.StartsWith(dir, StringComparison.OrdinalIgnoreCase),
+                    "update: settings live in the config folder");
+
+                UpdateSettings s = UpdateSettings.Load();
+                Check(!s.AutoUpdate, "update: auto-update is off by default");
+                Eq("", s.SkippedVersion, "update: nothing is skipped by default");
+                Check(s.LastCheckUtc == DateTime.MinValue, "update: never checked before");
+
+                DateTime when = new DateTime(2026, 12, 26, 22, 50, 11, DateTimeKind.Utc);
+                s.AutoUpdate = true;
+                s.SkippedVersion = "v0.0.3";
+                s.LastCheckUtc = when;
+                s.Save();
+
+                UpdateSettings back = UpdateSettings.Load();
+                Check(back.AutoUpdate, "update: autoUpdate round-trips");
+                Eq("v0.0.3", back.SkippedVersion, "update: skippedVersion round-trips");
+                Check(back.LastCheckUtc == when, "update: lastCheckUtc round-trips as UTC");
+
+                File.WriteAllText(UpdateSettings.FilePath, "{ not json", new UTF8Encoding(false));
+                UpdateSettings broken = UpdateSettings.Load();
+                Check(!broken.AutoUpdate && broken.SkippedVersion == "" && broken.LastCheckUtc == DateTime.MinValue,
+                    "update: a corrupt update.json falls back to the defaults");
+            } finally {
+                Environment.SetEnvironmentVariable("CHORDS_CONFIG_DIR", previous);
+                try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+            }
         }
     }
 }

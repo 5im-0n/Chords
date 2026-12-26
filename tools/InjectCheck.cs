@@ -140,6 +140,45 @@ namespace Chords {
                 Check(false, "editor/help windows construct: " + ex.Message);
             }
 
+            // 6b) the update bar: hidden until asked for, and when shown it costs one strip at the bottom
+            try {
+                using (EditorForm ed = new EditorForm(Config.Default())) {
+                    ed.Show();
+                    Pump(150);
+                    Size plain = ed.ClientSize;
+                    ed.ShowUpdate(FakeUpdatePrompt("v9.9.9"));
+                    Pump(150);
+                    Check(ed.ClientSize.Width == plain.Width && ed.ClientSize.Height == plain.Height + 40,
+                        "update bar: the editor grows by one strip (" + plain + " -> " + ed.ClientSize + ")");
+                    Check(LayoutOk(ed), "update bar: every visible control fits inside the window and none overlap");
+                    Check(BarLayoutOk(ed), "update bar: its controls fit the bar and do not overlap");
+                    ed.Size = ed.MinimumSize;
+                    Pump(150);
+                    Check(LayoutOk(ed), "update bar: layout still fits at the minimum window size");
+                    Check(BarLayoutOk(ed), "update bar: bar controls still fit at the minimum window size");
+                    ed.Close();
+                }
+                // ignoring hides the bar and gives the strip back
+                using (EditorForm ed = new EditorForm(Config.Default())) {
+                    ed.Show();
+                    Pump(150);
+                    Size plain = ed.ClientSize;
+                    int ignored = 0;
+                    UpdatePrompt p = FakeUpdatePrompt("v9.9.9");
+                    p.Ignore = delegate { ignored++; };
+                    ed.ShowUpdate(p);
+                    Pump(150);
+                    Check(IgnoreUpdateBar(ed), "update bar: the Ignore this version checkbox is reachable");
+                    Pump(150);
+                    Check(ignored == 1, "update bar: Ignore calls back once");
+                    Check(ed.ClientSize == plain, "update bar: ignoring shrinks the editor back (" + ed.ClientSize + ")");
+                    Check(LayoutOk(ed), "update bar: layout after ignoring is the plain editor again");
+                    ed.Close();
+                }
+            } catch (Exception ex) {
+                Check(false, "update bar: " + ex.Message);
+            }
+
             // 7) help is modeless: the editor stays usable, and there is only ever one help window
             try {
                 EditorForm ed = new EditorForm(Config.Default());
@@ -188,11 +227,13 @@ namespace Chords {
             Control[] cs = new Control[f.Controls.Count];
             f.Controls.CopyTo(cs, 0);
             for (int i = 0; i < cs.Length; i++) {
+                if (!cs[i].Visible) continue;   // hidden controls (the update bar) do not count
                 if (!client.Contains(cs[i].Bounds)) {
                     Console.WriteLine("  outside the client area: " + cs[i].GetType().Name + " " + cs[i].Bounds);
                     return false;
                 }
                 for (int j = i + 1; j < cs.Length; j++) {
+                    if (!cs[j].Visible) continue;
                     if (cs[i].Bounds.IntersectsWith(cs[j].Bounds)) {
                         Console.WriteLine("  overlap: " + cs[i].GetType().Name + " " + cs[i].Bounds +
                                           " / " + cs[j].GetType().Name + " " + cs[j].Bounds);
@@ -201,6 +242,73 @@ namespace Chords {
                 }
             }
             return true;
+        }
+
+        /// <summary>The visible update bar panel: children inside it and not on top of each other.</summary>
+        static bool BarLayoutOk(Form f) {
+            Panel bar = FindUpdateBar(f);
+            if (bar == null) {
+                Console.WriteLine("  no visible update bar panel");
+                return false;
+            }
+            Control[] cs = new Control[bar.Controls.Count];
+            bar.Controls.CopyTo(cs, 0);
+            for (int i = 0; i < cs.Length; i++) {
+                if (!cs[i].Visible) continue;
+                if (!bar.ClientRectangle.Contains(cs[i].Bounds)) {
+                    Console.WriteLine("  outside the bar: " + cs[i].GetType().Name + " " + cs[i].Bounds + " in " + bar.ClientRectangle);
+                    return false;
+                }
+                for (int j = i + 1; j < cs.Length; j++) {
+                    if (!cs[j].Visible) continue;
+                    if (cs[i].Bounds.IntersectsWith(cs[j].Bounds)) {
+                        Console.WriteLine("  bar overlap: " + cs[i].GetType().Name + " " + cs[i].Bounds +
+                                          " / " + cs[j].GetType().Name + " " + cs[j].Bounds);
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        static Panel FindUpdateBar(Form f) {
+            foreach (Control c in f.Controls) {
+                Panel p = c as Panel;
+                if (p != null && p.Visible) return p;
+            }
+            return null;
+        }
+
+        /// <summary>Ticks the editor's "Ignore this version" checkbox, as a click would.</summary>
+        static bool IgnoreUpdateBar(Form f) {
+            Panel bar = FindUpdateBar(f);
+            if (bar == null) return false;
+            foreach (Control c in bar.Controls) {
+                CheckBox cb = c as CheckBox;
+                if (cb != null && cb.Visible && cb.Text == "Ignore this version") {
+                    // PerformClick is protected on ButtonBase: tick the box and raise Click directly
+                    cb.Checked = true;
+                    System.Reflection.MethodInfo onClick = typeof(Control).GetMethod("OnClick",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    onClick.Invoke(cb, new object[] { EventArgs.Empty });
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static UpdatePrompt FakeUpdatePrompt(string tag) {
+            ReleaseInfo rel = new ReleaseInfo();
+            rel.Tag = tag;
+            rel.ExeUrl = "https://github.com/5im-0n/Chords/releases/download/" + tag + "/Chords-" + tag + ".exe";
+            rel.HtmlUrl = "https://github.com/5im-0n/Chords/releases/tag/" + tag;
+            UpdatePrompt p = new UpdatePrompt();
+            p.Release = rel;
+            p.AutoUpdate = false;
+            p.Install = delegate { };
+            p.AutoUpdateChanged = delegate(bool on) { };
+            p.Ignore = delegate { };
+            return p;
         }
 
         static string Escape(string s) {
