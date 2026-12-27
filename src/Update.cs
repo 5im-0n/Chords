@@ -25,6 +25,12 @@ namespace Chords {
                    int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out patch);
         }
 
+        /// <summary>True for a plain v1.2.3 release tag: the only builds that take part in updates.</summary>
+        public static bool IsRelease(string tag) {
+            int a, b, c;
+            return TryParse(tag, out a, out b, out c);
+        }
+
         /// <summary>True when remote is strictly newer than current; false if either is not a plain v1.2.3 tag.</summary>
         public static bool IsNewer(string current, string remote) {
             int a, b, c, d, e, f;
@@ -150,20 +156,113 @@ namespace Chords {
         }
     }
 
+    /// <summary>
+    /// What a check that found a release leads to. Kept out of the tray code so the rule can
+    /// be tested on its own: only the scheduled check installs, and only when automatic
+    /// updates are on and the version was not skipped.
+    /// </summary>
+    internal static class UpdatePolicy {
+        /// <summary>
+        /// True when the release a check found should be installed straight away. A manual
+        /// "Check now" reports what it finds and nothing else, even with automatic updates on;
+        /// a skipped version is never installed.
+        /// </summary>
+        public static bool InstallAfterCheck(bool autoUpdate, string skippedVersion, string releaseTag, bool manualCheck) {
+            if (string.IsNullOrEmpty(releaseTag)) return false;
+            if (releaseTag == skippedVersion) return false;
+            if (manualCheck) return false;
+            return autoUpdate;
+        }
+
+        /// <summary>True when the release a check found should be announced with a balloon.</summary>
+        public static bool AnnounceAfterCheck(bool autoUpdate, string skippedVersion, string releaseTag) {
+            if (string.IsNullOrEmpty(releaseTag)) return false;
+            if (releaseTag == skippedVersion) return false;
+            return !autoUpdate;
+        }
+    }
+
+    /// <summary>What one check of the feed found.</summary>
+    internal sealed class UpdateCheck {
+        public ReleaseInfo Release;   // a newer release that can be installed, or null
+        public string NewerTag;       // a newer release that carries nothing to install, or null
+        public string HtmlUrl;        // that release's page, when the feed gave one
+        public string Error;          // the check itself failed; a message fit for the window
+
+        public bool UpToDate { get { return Error == null && Release == null && NewerTag == null; } }
+    }
+
     /// <summary>Asks GitHub for the latest release and decides whether it is newer than this build.</summary>
     internal static class UpdateChecker {
         /// <summary>
-        /// Returns the newer release, or null when this build is current, when the release is a
-        /// draft/prerelease or carries no exe, or when the download address is not on github.com.
-        /// Throws on network, rate-limit and JSON errors; the caller treats that as "no update".
+        /// Checks the feed against the running build. Never throws: a network, rate-limit or
+        /// parse failure comes back as Error, worded so the Updates window can show it as it is.
         /// </summary>
-        public static ReleaseInfo Check(string currentVersion) {
-            string json = Http.DownloadString(UpdateSource.Feed);
-            ReleaseInfo rel = ReleaseInfo.Parse(json);
-            if (rel == null) return null;
-            if (!SemVer.IsNewer(currentVersion, rel.Tag)) return null;
-            if (!UpdateSource.IsAllowedUrl(rel.ExeUrl)) return null;
-            return rel;
+        public static UpdateCheck Check(string currentVersion) {
+            string json;
+            try {
+                json = Http.DownloadString(UpdateSource.Feed);
+            } catch (Exception ex) {
+                UpdateCheck failed = new UpdateCheck();
+                failed.Error = Describe(ex);
+                return failed;
+            }
+            return Classify(currentVersion, json);
+        }
+
+        /// <summary>
+        /// Classifies a /releases/latest response against the running version. A release that is
+        /// a draft, a prerelease, short of the exe asset or served from anywhere but github.com
+        /// is newer but has nothing to install (NewerTag); one that cannot be read at all is an Error.
+        /// </summary>
+        public static UpdateCheck Classify(string currentVersion, string json) {
+            UpdateCheck r = new UpdateCheck();
+            Dictionary<string, object> root;
+            ReleaseInfo rel;
+            try {
+                root = Json.Parse(json) as Dictionary<string, object>;
+                if (root == null) throw new FormatException();
+                rel = ReleaseInfo.Parse(json);
+            } catch (FormatException) {
+                r.Error = "the update feed returned something that is not a release.";
+                return r;
+            }
+
+            object v;
+            string html = root.TryGetValue("html_url", out v) && v is string ? (string)v : null;
+            string tag = rel != null ? rel.Tag
+                        : root.TryGetValue("tag_name", out v) && v is string ? ((string)v).Trim() : "";
+            if (tag.Length == 0) {
+                r.Error = "the update feed returned a release without a version.";
+                return r;
+            }
+
+            if (!SemVer.IsNewer(currentVersion, tag)) return r;   // this build is current
+            if (rel == null || !UpdateSource.IsAllowedUrl(rel.ExeUrl)) {
+                r.NewerTag = tag;
+                r.HtmlUrl = html;
+                return r;
+            }
+            r.Release = rel;
+            return r;
+        }
+
+        /// <summary>Turns a download failure into something a user can act on.</summary>
+        static string Describe(Exception ex) {
+            WebException we = ex as WebException;
+            if (we == null) return ex.Message;
+            HttpWebResponse resp = we.Response as HttpWebResponse;
+            if (resp != null) {
+                int code = (int)resp.StatusCode;
+                if (code == 403 || code == 429)
+                    return "GitHub refused the request (HTTP " + code + ", too many checks or no access). Try again later.";
+                return "the update server answered HTTP " + code + " (" + resp.StatusDescription + ").";
+            }
+            if (we.Status == WebExceptionStatus.Timeout)
+                return "the update server did not answer in time.";
+            if (we.Status == WebExceptionStatus.NameResolutionFailure || we.Status == WebExceptionStatus.ConnectFailure)
+                return "the update server cannot be reached. Check the internet connection.";
+            return we.Message;
         }
     }
 
@@ -212,12 +311,57 @@ namespace Chords {
         }
     }
 
-    /// <summary>What the editor's update bar needs: the release on offer and what its buttons do.</summary>
-    internal sealed class UpdatePrompt {
-        public ReleaseInfo Release;             // the newer release on offer
-        public bool AutoUpdate;                 // current "update automatically" setting
-        public Action Install;                  // "Update now"
-        public Action<bool> AutoUpdateChanged;  // the checkbox was toggled
-        public Action Ignore;                   // "Ignore this version"
+    /// <summary>What the updater is doing right now, as the Updates window shows it.</summary>
+    internal enum UpdatePhase {
+        Idle,          // nothing running: current, an offer, or a failure
+        Checking,      // a check of the feed is in flight
+        Downloading,   // the release exe is being downloaded
+        Verifying,     // downloaded: checking its digest and version
+        Staged,        // verified and in place; waiting for the editor to close before the swap
+        Restarting     // the swap is happening: the process exits right after
+    }
+
+    /// <summary>
+    /// What the Updates window renders: a snapshot TrayApp builds from its state. The window
+    /// keeps none of this itself; it only draws the snapshot and reports clicks.
+    /// </summary>
+    internal sealed class UpdateView {
+        public string CurrentVersion = "";
+        public bool CanSelfUpdate;          // false for dev / non-release builds: no checks, no install
+        public UpdatePhase Phase = UpdatePhase.Idle;
+        public ReleaseInfo Release;         // newer release that can be installed, or null
+        public string NewerTag;             // newer release with nothing to install, or null
+        public string NewerHtml;            // that release's page, when known
+        public string SkippedVersion = "";
+        public bool AutoUpdate;
+        public DateTime LastCheckUtc = DateTime.MinValue;
+        public int NextCheckHours;          // whole hours to the next scheduled check; 0 = due now
+        public string CheckError;           // the last check failed; a message for the window
+        public string InstallError;         // the last install failed; a message for the window
+        public long BytesGot, BytesTotal;
+        public bool CanCancel;              // a download is running that Cancel can stop
+        public bool WaitingForEditor;       // staged, but the editor is open: the swap waits for it
+
+        public bool Skipped { get { return Release != null && Release.Tag == SkippedVersion; } }
+
+        /// <summary>The release page to open: the offered release's, the uninstallable one's, or the list.</summary>
+        public string ReleasePageUrl {
+            get {
+                if (Release != null && !string.IsNullOrEmpty(Release.HtmlUrl)) return Release.HtmlUrl;
+                if (!string.IsNullOrEmpty(NewerHtml)) return NewerHtml;
+                return "https://github.com/5im-0n/Chords/releases";
+            }
+        }
+    }
+
+    /// <summary>What the Updates window's controls do. TrayApp owns the state and implements this.</summary>
+    internal interface IUpdateUi {
+        void CheckNow();
+        void Install();
+        void CancelDownload();
+        void Skip();
+        void Unskip();
+        void SetAutoUpdate(bool on);
+        void OpenReleasePage();
     }
 }

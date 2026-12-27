@@ -28,10 +28,11 @@ namespace Chords {
 
         /// <summary>
         /// Downloads the release's exe, checks its SHA-256 digest and its stamped version, and
-        /// leaves a verified copy as Chords.exe.new next to the running exe. Throws with a
-        /// user-readable message on any failure.
+        /// leaves a verified copy as Chords.exe.new next to the running exe. Returns false when
+        /// "cancelled" asked to stop (nothing is staged and the partial file is gone); throws
+        /// with a user-readable message on any failure. "verifying" runs once the download is in.
         /// </summary>
-        public static void Stage(ReleaseInfo rel, Action<long, long> progress) {
+        public static bool Stage(ReleaseInfo rel, Action<long, long> progress, Func<bool> cancelled, Action verifying) {
             if (rel == null || string.IsNullOrEmpty(rel.ExeUrl))
                 throw new InvalidOperationException("the release has no Chords executable to download.");
             if (!UpdateSource.IsAllowedUrl(rel.ExeUrl))
@@ -43,7 +44,9 @@ namespace Chords {
             string part = Path.Combine(UpdatesFolder, "Chords-" + rel.Tag + ".exe.part");
             string done = Path.Combine(UpdatesFolder, "Chords-" + rel.Tag + ".exe");
             try {
-                Download(rel.ExeUrl, part, progress);
+                if (!Download(rel.ExeUrl, part, progress, cancelled)) return false;
+                if (verifying != null) verifying();
+                if (cancelled != null && cancelled()) return false;
 
                 string hash = Sha256File(part);
                 if (!string.Equals(hash, rel.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -55,11 +58,14 @@ namespace Chords {
                     throw new InvalidOperationException("the downloaded file reports version \"" + (product ?? "") +
                                                         "\" instead of " + rel.Tag + ".");
 
+                if (cancelled != null && cancelled()) return false;
                 if (File.Exists(done)) File.Delete(done);
                 File.Move(part, done);
             } finally {
                 try { if (File.Exists(part)) File.Delete(part); } catch { }
             }
+
+            if (cancelled != null && cancelled()) return false;
 
             try {
                 File.Copy(done, StagedPath, true);
@@ -67,9 +73,10 @@ namespace Chords {
                 throw new InvalidOperationException("Chords could not write to its own folder (" + Application.StartupPath +
                                                     ").\r\n" + ex.Message);
             }
+            return true;
         }
 
-        static void Download(string url, string path, Action<long, long> progress) {
+        static bool Download(string url, string path, Action<long, long> progress, Func<bool> cancelled) {
             HttpWebRequest req = Http.Create(url);
             using (WebResponse resp = req.GetResponse())
             using (Stream input = resp.GetResponseStream())
@@ -78,13 +85,17 @@ namespace Chords {
                 byte[] buffer = new byte[16384];
                 long got = 0;
                 int n;
-                while ((n = input.Read(buffer, 0, buffer.Length)) > 0) {
+                while (true) {
+                    if (cancelled != null && cancelled()) return false;
+                    n = input.Read(buffer, 0, buffer.Length);
+                    if (n <= 0) break;
                     got += n;
                     if (got > MaxBytes) throw new InvalidOperationException("the download is larger than expected.");
                     output.Write(buffer, 0, n);
                     if (progress != null) progress(got, total);
                 }
             }
+            return true;
         }
 
         public static string Sha256File(string path) {

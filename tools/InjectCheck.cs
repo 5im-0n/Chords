@@ -140,43 +140,151 @@ namespace Chords {
                 Check(false, "editor/help windows construct: " + ex.Message);
             }
 
-            // 6b) the update bar: hidden until asked for, and when shown it costs one strip at the bottom
+            // 6b) the Updates window: one modeless window that draws every update state, lays
+            //     out cleanly in each of them, and reports each click once
             try {
-                using (EditorForm ed = new EditorForm(Config.Default())) {
-                    ed.Show();
+                FakeUpdateUi ui = new FakeUpdateUi();
+                using (UpdateForm w = new UpdateForm(ui)) {
+                    Check(ReferenceEquals(w.Icon, AppIcon.Get()), "updates window: uses the shared app icon");
+                    Check(w.ShowInTaskbar, "updates window: gets a taskbar button (it is opened from the tray)");
+                    w.Show();
                     Pump(150);
-                    Size plain = ed.ClientSize;
-                    ed.ShowUpdate(FakeUpdatePrompt("v9.9.9"));
+
+                    // up to date
+                    w.Render(BaseView());
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the up-to-date layout fits and does not overlap");
+                    Check(ShowsButton(w, "Check now") && ShowsButton(w, "Close") && !ShowsButton(w, "Install"),
+                        "updates window: up to date, only Check now and Close are on offer");
+                    Check(ShowsText(w, "Chords v0.0.1 is up to date"), "updates window: it says which version is running");
+                    Check(!ShowsText(w, "What's new"), "updates window: no release notes box when there are none");
+                    ClickButton(w, "Check now");
+                    Check(ui.Checks == 1, "updates window: Check now calls back once");
+
+                    // an offer with release notes: the notes box grows the window, the buttons come out
+                    w.Render(OfferView("v0.0.2", "fix: the hook survives a fast user switch\r\nnew: something else"));
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: an offer with release notes fits and does not overlap");
+                    Check(ShowsButton(w, "Install") && ShowsButton(w, "Skip this version") && ShowsButton(w, "Check now"),
+                        "updates window: an offer shows Install, Skip this version and Check now");
+                    Check(ShowsText(w, "Chords v0.0.2 is available"), "updates window: the offer names the version");
+                    Check(ShowsText(w, "What's new in v0.0.2"), "updates window: release notes get a heading");
+                    Check(ShowsText(w, "fix: the hook survives"), "updates window: the release notes are shown");
+                    w.Size = w.MinimumSize;
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the offer with notes still fits at the minimum window size");
+                    w.ClientSize = new Size(560, w.ClientSize.Height);
+                    Pump(50);
+                    ClickButton(w, "Install");
+                    Check(ui.Installs == 1, "updates window: Install calls back once");
+                    ClickButton(w, "Skip this version");
+                    Check(ui.Skips == 1, "updates window: Skip this version calls back once");
+
+                    // skipped: the offer is still there, with a way back
+                    UpdateView skipped = OfferView("v0.0.2", "");
+                    skipped.SkippedVersion = "v0.0.2";
+                    w.Render(skipped);
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the skipped layout fits and does not overlap");
+                    Check(ShowsButton(w, "Install anyway") && ShowsButton(w, "Stop skipping"),
+                        "updates window: a skipped version offers Install anyway and Stop skipping");
+                    Check(!ShowsText(w, "What's new"), "updates window: the notes box goes away for a release without notes");
+                    ClickButton(w, "Stop skipping");
+                    Check(ui.Unskips == 1, "updates window: Stop skipping calls back once");
+
+                    // downloading: progress, and Cancel instead of Install
+                    UpdateView down = OfferView("v0.0.2", "");
+                    down.Phase = UpdatePhase.Downloading;
+                    down.BytesGot = 512 * 1024;
+                    down.BytesTotal = 1024 * 1024;
+                    down.CanCancel = true;
+                    w.Render(down);
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the download layout fits and does not overlap");
+                    Check(ShowsButton(w, "Cancel") && !ShowsButton(w, "Install"),
+                        "updates window: a download offers Cancel and not Install");
+                    Check(ShowsText(w, "Downloading Chords v0.0.2"), "updates window: a download says so");
+                    Check(ShowsText(w, "0.5 / 1.0 MB"), "updates window: the download shows its progress");
+                    ClickButton(w, "Cancel");
+                    Check(ui.Cancels == 1, "updates window: Cancel calls back once");
+
+                    // staged: waiting for the editor, nothing left to click
+                    UpdateView staged = OfferView("v0.0.2", "");
+                    staged.Phase = UpdatePhase.Staged;
+                    staged.WaitingForEditor = true;
+                    w.Render(staged);
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the staged layout fits and does not overlap");
+                    Check(ShowsText(w, "will be installed when you close the editor"),
+                        "updates window: a staged install says it waits for the editor");
+                    Check(!ShowsButton(w, "Cancel") && !ShowsButton(w, "Install"),
+                        "updates window: a staged install has nothing to click but Close");
+
+                    // an install that failed
+                    UpdateView failed = OfferView("v0.0.2", "");
+                    failed.InstallError = "the download is larger than expected.";
+                    w.Render(failed);
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: an install failure fits and does not overlap");
+                    Check(ShowsText(w, "Couldn't install Chords v0.0.2"), "updates window: an install failure says what failed");
+                    Check(ShowsButton(w, "Try again") && ShowsButton(w, "Open release page"),
+                        "updates window: an install failure offers Try again and the release page");
+                    ClickButton(w, "Try again");
+                    Check(ui.Installs == 2, "updates window: Try again starts the install again");
+                    ClickButton(w, "Open release page");
+                    Check(ui.ReleasePages == 1, "updates window: Open release page calls back once");
+
+                    // a check that failed
+                    UpdateView badCheck = BaseView();
+                    badCheck.CheckError = "the update server cannot be reached.";
+                    w.Render(badCheck);
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: a failed check fits and does not overlap");
+                    Check(ShowsText(w, "Couldn't check for updates"), "updates window: a failed check says so");
+
+                    // a check in flight: Check now is there, disabled
+                    UpdateView checking = BaseView();
+                    checking.Phase = UpdatePhase.Checking;
+                    w.Render(checking);
+                    Pump(100);
+                    Button now = VisibleButton(w, "Check now");
+                    Check(now != null && !now.Enabled, "updates window: while a check runs, Check now is disabled");
+
+                    // a development build: nothing to update, nothing to tick
+                    UpdateView dev = BaseView();
+                    dev.CanSelfUpdate = false;
+                    dev.CurrentVersion = "dev";
+                    w.Render(dev);
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the development-build layout fits and does not overlap");
+                    Check(!ShowsButton(w, "Check now") && !ShowsButton(w, "Install"),
+                        "updates window: a development build offers nothing to update");
+                    CheckBox devBox = AutoCheckBox(w);
+                    Check(devBox == null || !devBox.Visible, "updates window: a development build hides the auto-update checkbox");
+                    Check(CloseIsBottom(w), "updates window: Close sits at the bottom even with the checkbox hidden");
+
+                    // the checkbox is a preference and nothing more: one click, one callback
+                    w.Render(BaseView());
+                    Pump(100);
+                    Check(LayoutOk(w), "updates window: the layout with the auto-update checkbox fits");
+                    CheckBox box = AutoCheckBox(w);
+                    Check(box != null && box.Visible && !box.Checked,
+                        "updates window: the auto-update checkbox is always there, unticked");
+                    if (box != null) {
+                        ClickCheckBox(box);
+                        Check(ui.LastAuto == 1 && box.Checked, "updates window: ticking the checkbox saves the preference");
+                        ClickCheckBox(box);
+                        Check(ui.LastAuto == 0 && !box.Checked, "updates window: unticking it saves the preference too");
+                    }
+
+                    bool closed = false;
+                    w.FormClosed += delegate { closed = true; };
+                    w.Close();
                     Pump(150);
-                    Check(ed.ClientSize.Width == plain.Width && ed.ClientSize.Height == plain.Height + 40,
-                        "update bar: the editor grows by one strip (" + plain + " -> " + ed.ClientSize + ")");
-                    Check(LayoutOk(ed), "update bar: every visible control fits inside the window and none overlap");
-                    Check(BarLayoutOk(ed), "update bar: its controls fit the bar and do not overlap");
-                    ed.Size = ed.MinimumSize;
-                    Pump(150);
-                    Check(LayoutOk(ed), "update bar: layout still fits at the minimum window size");
-                    Check(BarLayoutOk(ed), "update bar: bar controls still fit at the minimum window size");
-                    ed.Close();
-                }
-                // ignoring hides the bar and gives the strip back
-                using (EditorForm ed = new EditorForm(Config.Default())) {
-                    ed.Show();
-                    Pump(150);
-                    Size plain = ed.ClientSize;
-                    int ignored = 0;
-                    UpdatePrompt p = FakeUpdatePrompt("v9.9.9");
-                    p.Ignore = delegate { ignored++; };
-                    ed.ShowUpdate(p);
-                    Pump(150);
-                    Check(IgnoreUpdateBar(ed), "update bar: the Ignore this version checkbox is reachable");
-                    Pump(150);
-                    Check(ignored == 1, "update bar: Ignore calls back once");
-                    Check(ed.ClientSize == plain, "update bar: ignoring shrinks the editor back (" + ed.ClientSize + ")");
-                    Check(LayoutOk(ed), "update bar: layout after ignoring is the plain editor again");
-                    ed.Close();
+                    Check(closed, "updates window: Close closes it");
                 }
             } catch (Exception ex) {
-                Check(false, "update bar: " + ex.Message);
+                Check(false, "updates window: " + ex.Message);
             }
 
             // 6c) drag to sort: hovering over a row moves the dragged row there, the editors stay on it,
@@ -272,7 +380,7 @@ namespace Chords {
             Control[] cs = new Control[f.Controls.Count];
             f.Controls.CopyTo(cs, 0);
             for (int i = 0; i < cs.Length; i++) {
-                if (!cs[i].Visible) continue;   // hidden controls (the update bar) do not count
+                if (!cs[i].Visible) continue;   // hidden controls (the progress row, the notes box) do not count
                 if (!client.Contains(cs[i].Bounds)) {
                     Console.WriteLine("  outside the client area: " + cs[i].GetType().Name + " " + cs[i].Bounds);
                     return false;
@@ -286,61 +394,109 @@ namespace Chords {
                     }
                 }
             }
+            // A window with a Close button keeps it on the bottom edge, below every other control.
+            if (!CloseIsBottom(f)) return false;
             return true;
         }
 
-        /// <summary>The visible update bar panel: children inside it and not on top of each other.</summary>
-        static bool BarLayoutOk(Form f) {
-            Panel bar = FindUpdateBar(f);
-            if (bar == null) {
-                Console.WriteLine("  no visible update bar panel");
+        /// <summary>The Close button is the bottom-most control and sits on the bottom edge.</summary>
+        static bool CloseIsBottom(Form f) {
+            Button close = VisibleButton(f, "Close");
+            if (close == null) return true;
+            int maxBottom = 0;
+            foreach (Control c in f.Controls) {
+                if (c.Visible) maxBottom = Math.Max(maxBottom, c.Bottom);
+            }
+            int slack = Math.Max(16, f.ClientSize.Height / 10);
+            if (close.Bottom != maxBottom || close.Bottom < f.ClientSize.Height - slack) {
+                Console.WriteLine("  Close is not at the bottom: Close.Bottom=" + close.Bottom +
+                                  ", lowest control=" + maxBottom + ", client height=" + f.ClientSize.Height);
                 return false;
             }
-            Control[] cs = new Control[bar.Controls.Count];
-            bar.Controls.CopyTo(cs, 0);
-            for (int i = 0; i < cs.Length; i++) {
-                if (!cs[i].Visible) continue;
-                if (!bar.ClientRectangle.Contains(cs[i].Bounds)) {
-                    Console.WriteLine("  outside the bar: " + cs[i].GetType().Name + " " + cs[i].Bounds + " in " + bar.ClientRectangle);
-                    return false;
-                }
-                for (int j = i + 1; j < cs.Length; j++) {
-                    if (!cs[j].Visible) continue;
-                    if (cs[i].Bounds.IntersectsWith(cs[j].Bounds)) {
-                        Console.WriteLine("  bar overlap: " + cs[i].GetType().Name + " " + cs[i].Bounds +
-                                          " / " + cs[j].GetType().Name + " " + cs[j].Bounds);
-                        return false;
-                    }
-                }
-            }
             return true;
         }
 
-        static Panel FindUpdateBar(Form f) {
+        // ------------------------------------------------------------------ the Updates window
+
+        /// <summary>The window's callbacks, counted: one click, one count.</summary>
+        sealed class FakeUpdateUi : IUpdateUi {
+            public int Checks, Installs, Cancels, Skips, Unskips, ReleasePages, LastAuto = -1;
+            public void CheckNow() { Checks++; }
+            public void Install() { Installs++; }
+            public void CancelDownload() { Cancels++; }
+            public void Skip() { Skips++; }
+            public void Unskip() { Unskips++; }
+            public void SetAutoUpdate(bool on) { LastAuto = on ? 1 : 0; }
+            public void OpenReleasePage() { ReleasePages++; }
+        }
+
+        /// <summary>A release build with nothing on offer and a check five minutes old.</summary>
+        static UpdateView BaseView() {
+            UpdateView v = new UpdateView();
+            v.CurrentVersion = "v0.0.1";
+            v.CanSelfUpdate = true;
+            v.Phase = UpdatePhase.Idle;
+            v.LastCheckUtc = DateTime.UtcNow.AddMinutes(-5);
+            v.NextCheckHours = 24;
+            return v;
+        }
+
+        static UpdateView OfferView(string tag, string notes) {
+            UpdateView v = BaseView();
+            ReleaseInfo rel = new ReleaseInfo();
+            rel.Tag = tag;
+            rel.ExeUrl = "https://github.com/5im-0n/Chords/releases/download/" + tag + "/Chords-" + tag + ".exe";
+            rel.HtmlUrl = "https://github.com/5im-0n/Chords/releases/tag/" + tag;
+            rel.Notes = notes;
+            v.Release = rel;
+            return v;
+        }
+
+        static Button VisibleButton(Form f, string text) {
             foreach (Control c in f.Controls) {
-                Panel p = c as Panel;
-                if (p != null && p.Visible) return p;
+                Button b = c as Button;
+                if (b != null && b.Visible && b.Text == text) return b;
             }
             return null;
         }
 
-        /// <summary>Ticks the editor's "Ignore this version" checkbox, as a click would.</summary>
-        static bool IgnoreUpdateBar(Form f) {
-            Panel bar = FindUpdateBar(f);
-            if (bar == null) return false;
-            foreach (Control c in bar.Controls) {
-                CheckBox cb = c as CheckBox;
-                if (cb != null && cb.Visible && cb.Text == "Ignore this version") {
-                    // PerformClick is protected on ButtonBase: tick the box and raise Click directly
-                    cb.Checked = true;
-                    System.Reflection.MethodInfo onClick = typeof(Control).GetMethod("OnClick",
-                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                    onClick.Invoke(cb, new object[] { EventArgs.Empty });
-                    return true;
-                }
+        static bool ShowsButton(Form f, string text) {
+            return VisibleButton(f, text) != null;
+        }
+
+        /// <summary>True when some visible control's text contains the fragment.</summary>
+        static bool ShowsText(Form f, string fragment) {
+            foreach (Control c in f.Controls) {
+                if (c.Visible && c.Text != null && c.Text.IndexOf(fragment, StringComparison.Ordinal) >= 0) return true;
             }
             return false;
         }
+
+        static void ClickButton(Form f, string text) {
+            Button b = VisibleButton(f, text);
+            if (b == null) throw new InvalidOperationException("no visible button \"" + text + "\"");
+            b.PerformClick();
+        }
+
+        static CheckBox AutoCheckBox(Form f) {
+            foreach (Control c in f.Controls) {
+                CheckBox cb = c as CheckBox;
+                if (cb != null) return cb;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Clicks a checkbox: CheckBox.OnClick toggles Checked and then raises Click, so raising it
+        /// is the whole click (PerformClick is not public on CheckBox).
+        /// </summary>
+        static void ClickCheckBox(CheckBox cb) {
+            System.Reflection.MethodInfo onClick = typeof(Control).GetMethod("OnClick",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            onClick.Invoke(cb, new object[] { EventArgs.Empty });
+        }
+
+        // ------------------------------------------------------------------ the editor
 
         static ListBox FirstListBox(Form f) {
             foreach (Control c in f.Controls) {
@@ -364,20 +520,6 @@ namespace Chords {
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             if (m == null) throw new MissingMethodException(target.GetType().Name + "." + method);
             m.Invoke(target, args);
-        }
-
-        static UpdatePrompt FakeUpdatePrompt(string tag) {
-            ReleaseInfo rel = new ReleaseInfo();
-            rel.Tag = tag;
-            rel.ExeUrl = "https://github.com/5im-0n/Chords/releases/download/" + tag + "/Chords-" + tag + ".exe";
-            rel.HtmlUrl = "https://github.com/5im-0n/Chords/releases/tag/" + tag;
-            UpdatePrompt p = new UpdatePrompt();
-            p.Release = rel;
-            p.AutoUpdate = false;
-            p.Install = delegate { };
-            p.AutoUpdateChanged = delegate(bool on) { };
-            p.Ignore = delegate { };
-            return p;
         }
 
         static string Escape(string s) {

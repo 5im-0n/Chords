@@ -786,6 +786,53 @@ namespace Chords {
             try { ReleaseInfo.Parse("[]"); } catch (FormatException) { threw = true; }
             Check(threw, "update: a non-object response is rejected");
 
+            // --- what one check of the feed concludes -------------------------------------
+            Check(SemVer.IsRelease("v1.2.3") && !SemVer.IsRelease("dev") && !SemVer.IsRelease("v1.2") &&
+                  !SemVer.IsRelease("v0.0.1-3-g1a2b3c4-dirty"),
+                "update: only plain vX.Y.Z tags are release builds (the ones that self-update)");
+
+            UpdateCheck newer = UpdateChecker.Classify("v0.0.1", json);
+            Check(newer.Error == null && newer.Release != null && newer.Release.Tag == "v0.0.2",
+                "update: a newer release with its exe is something to install");
+            Check(UpdateChecker.Classify("v0.0.2", json).UpToDate, "update: the same version is up to date");
+            Check(UpdateChecker.Classify("v0.0.3", json).UpToDate, "update: a newer build is up to date");
+
+            UpdateCheck noExe = UpdateChecker.Classify("v0.0.1", json.Replace("Chords-v0.0.2.exe", "SomethingElse.exe"));
+            Check(noExe.Error == null && noExe.Release == null && noExe.NewerTag == "v0.0.2" && !noExe.UpToDate,
+                "update: a newer release without its exe is reported as not installable, not as up to date");
+            Check(null != noExe.HtmlUrl && noExe.HtmlUrl.EndsWith("/v0.0.2"),
+                "update: the not-installable release still links to its release page");
+
+            UpdateCheck newerNoExe = UpdateChecker.Classify("v0.0.1",
+                json.Replace("Chords-v0.0.2.exe", "SomethingElse.exe").Replace("\"v0.0.2\"", "\"v0.0.1\""));
+            Check(newerNoExe.UpToDate, "update: an uninstallable release that is not newer is up to date");
+
+            UpdateCheck bad = UpdateChecker.Classify("v0.0.1", "[1, 2, 3]");
+            Check(bad.Error != null && bad.Release == null && !bad.UpToDate,
+                "update: a response that is not a release is an error, not 'up to date'");
+            UpdateCheck garbage = UpdateChecker.Classify("v0.0.1", "{ not json");
+            Check(garbage.Error != null, "update: unparseable JSON is an error, not 'up to date'");
+
+            // --- what a check that found a release leads to --------------------------------
+            Check(UpdatePolicy.InstallAfterCheck(true, "", "v0.0.2", false),
+                "update policy: the scheduled check installs when auto-update is on");
+            Check(!UpdatePolicy.InstallAfterCheck(true, "", "v0.0.2", true),
+                "update policy: Check now never installs, even with auto-update on");
+            Check(!UpdatePolicy.InstallAfterCheck(false, "", "v0.0.2", false),
+                "update policy: nothing is installed with auto-update off");
+            Check(!UpdatePolicy.InstallAfterCheck(true, "v0.0.2", "v0.0.2", false),
+                "update policy: a skipped version is never installed");
+            Check(UpdatePolicy.InstallAfterCheck(true, "v0.0.2", "v0.0.3", false),
+                "update policy: a newer version than the skipped one is installed again");
+            Check(!UpdatePolicy.InstallAfterCheck(true, "", null, false),
+                "update policy: a check that found nothing installs nothing");
+            Check(UpdatePolicy.AnnounceAfterCheck(false, "", "v0.0.2"),
+                "update policy: with auto-update off the found release is announced");
+            Check(!UpdatePolicy.AnnounceAfterCheck(true, "", "v0.0.2"),
+                "update policy: with auto-update on it is installed quietly instead");
+            Check(!UpdatePolicy.AnnounceAfterCheck(false, "v0.0.2", "v0.0.2"),
+                "update policy: a skipped version is not announced");
+
             // --- download address rules ---------------------------------------------------
             Check(UpdateSource.IsAllowedUrl("https://github.com/5im-0n/Chords/releases/download/v0.0.2/Chords-v0.0.2.exe"),
                 "update: github.com over https is allowed");

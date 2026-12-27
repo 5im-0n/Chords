@@ -206,6 +206,20 @@ namespace Chords {
             C("{ctrl}H      \u2764                                \u2192  hotkey, no terminator needed");
             Gap();
 
+            Add("Updates\n", _heading);
+            Gap();
+            P("Chords checks GitHub for a newer release once a day, and once right after it starts.");
+            B("Right-click the tray icon \u2192 Updates\u2026 opens the Updates window: it says whether Chords is up " +
+              "to date and offers a newer release when there is one.");
+            B("Install downloads the new version, checks it and restarts Chords into it; the window shows the " +
+              "progress and Cancel stops the download.");
+            B("Skip this version keeps that release from being offered again; Stop skipping brings it back.");
+            B("Install new versions automatically is a preference: with it ticked a new release is installed at the " +
+              "next scheduled check without asking, and nothing is shown before the restart. Ticking it while a " +
+              "release is on offer leaves the install to that check; Check now only reports what it finds.");
+            B("Closing the window while a download is running stops it, unless automatic updates started it.");
+            Gap();
+
             Add("Limits worth knowing\n", _heading);
             Gap();
             B("Windows running as Administrator are invisible to Chords (and to any non-elevated keyboard hook): " +

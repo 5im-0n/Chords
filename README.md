@@ -45,6 +45,7 @@ Right-click the tray icon:
 |---|---|
 | **Edit chords…** | Opens the chord editor. Expansion is paused while the editor is open. |
 | **Open config file** | Opens `%APPDATA%\Chords\chords.json` with whatever program is associated with `.json` files (created first if it was deleted). |
+| **Updates…** | Opens the Updates window (see [Updates](#updates)). When a newer release is on offer the item says so — `Updates… (v0.0.3 available)` — unless you skipped that version. |
 | **Run at startup** | Toggles `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Chords` → `"<path>\Chords.exe"`. The tick reflects the real registry state. |
 | **Close** | Removes the tray icon, unhooks, exits. |
 
@@ -60,20 +61,41 @@ Chords checks GitHub for a newer release once a day, and once right after it sta
 day). Only plain `vX.Y.Z` release builds take part: a local `git describe` build (`v0.0.1-3-g1a2b3c4-dirty`) or a
 `dev` build never updates itself, and drafts and prereleases are ignored.
 
-When a newer release exists:
+Everything about updates lives in one window — **tray icon → Updates…** (or the update balloon):
 
-- the tray icon shows a balloon — clicking it opens the editor;
-- the editor grows a bar at the bottom:
+```
+ Chords — Updates
+ Chords v0.0.1
+ Chords v0.0.3 is available.
+ Last checked 27/12/2026 10:02 · next check in about 7 h
 
-  ```
-  Chords v0.0.3 is available    [Update now]   ☐ Update automatically   ☐ Ignore this version
-  ```
+ What's new in v0.0.3            (only when the release has notes)
+ ┌───────────────────────────────┐
+ │ fix: the hook survives a …    │
+ └───────────────────────────────┘
 
-  The bar only exists while there is something to install; without it the editor is exactly as before.
-  - **Update now** downloads `Chords-v0.0.3.exe` from the release.
-  - **Update automatically** remembers the setting and, if an update is on offer, starts it right away.
-    With it on, a new release is installed as soon as it is found, without asking.
-  - **Ignore this version** remembers the tag: `v0.0.3` is not offered again, the next release is.
+ ☐ Install new versions automatically
+
+ [ Install ]  [ Skip this version ]              [ Check now ]  [ Close ]
+```
+
+- The status line says whether Chords is on the latest version, which version is on offer, or why the last check
+  or install failed. Release notes appear only when the release has some.
+- **Install** downloads `Chords-v0.0.3.exe` from the release, verified, and restarts Chords into it.
+- **Skip this version** remembers the tag: `v0.0.3` is neither offered nor auto-installed again, the next release
+  is. The window keeps showing the skipped release with **Stop skipping** as the way back.
+- **Check now** asks GitHub right away and shows what it finds. It never starts an install by itself, even with
+  automatic updates on. The scheduled daily check runs on its own whether or not an offer is on screen, and that
+  check is what installs the release when automatic updates are on.
+- **Install new versions automatically** is a preference that lives in the window for good. With it ticked, a
+  newer release is installed at the next scheduled check without asking — silently, no balloon and no window;
+  Chords just restarts into it a moment later. Ticking it while a release is on offer leaves the install to that
+  check (**Check now** only shows the offer).
+- An install shows a progress bar and **Cancel**; closing the window stops a download the window started, while
+  a download automatic updates started keeps going in the background (Cancel stops it).
+
+When a newer release is found and automatic updates are off, the tray icon shows a balloon — "Chords v0.0.3 is
+available" — and clicking it opens the Updates window. With automatic updates on nothing is shown at all.
 
 Before anything is installed the download must pass two checks: its SHA-256 must equal the `digest` that GitHub
 publishes for the release asset, and the exe's stamped Product version must equal the tag. The verified file is
@@ -87,9 +109,10 @@ Chords.exe --wait          (takes over as soon as the old instance releases the 
 ```
 
 The old instance then exits and the new one deletes `Chords.exe.old` on its next tick. If the editor is open when
-an install is ready to be swapped in, the swap waits until the editor is closed (nothing is lost mid-edit).
-A failure (offline, digest mismatch, exe folder not writable — e.g. installed under `Program Files`) shows a
-message with the release page link and leaves the current exe in place.
+an install is ready to be swapped in, the swap waits until the editor is closed (nothing is lost mid-edit), and the
+window says so. A failure (offline, digest mismatch, exe folder not writable — e.g. installed under `Program
+Files`) leaves the current exe in place and is shown in the Updates window; an automatic install that fails stays
+quiet and reports itself there the next time the window is opened.
 
 Settings live in `%APPDATA%\Chords\update.json` (kept apart from `chords.json`, which is yours to edit):
 
