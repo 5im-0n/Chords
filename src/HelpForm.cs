@@ -83,7 +83,11 @@ namespace Chords {
             B("Add appends an empty chord and puts the caret in Sequence.");
             B("Sequence is what you type; Replacement is what appears in its place (multiline: Enter adds a line).");
             B("Remove deletes the selected chord.");
-            B("Save checks everything and applies it immediately \u2014 no restart needed. Cancel discards your changes.");
+            B("Drag a chord up or down in the list to change its position; the list follows the mouse while " +
+              "you drag and pressing Esc puts the rows back. The new order is saved with Save.");
+            B("Save checks everything and applies it immediately \u2014 no restart needed.");
+            B("To leave without saving, simply close the editor window (X or Alt+F4): if you have unsaved changes " +
+              "it asks whether to save them first \u2014 Yes saves, No discards them, Cancel keeps the window open.");
             B("While the editor is open, expansion is paused.");
             B("This help window does not block the editor: keep it open while you edit, and press Help (or F1) " +
               "again to bring it back to the front.");

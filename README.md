@@ -126,7 +126,13 @@ the very first download of a new version may show a SmartScreen prompt.
 ```
 
 Edited through **Edit chords…** (list on the left, sequence + multiline replacement + insert mode on the right).
-Saving applies immediately — no restart. You can also edit the file by hand (tray menu → **Open config file**):
+Drag a row in the list up or down to reorder the chords — the list reorders live under the pointer, scrolls
+when the pointer rests at its top or bottom edge, and Esc (or dropping outside the list) puts the rows back.
+The order in the list is the order written to `chords.json` (matching itself is unaffected: the longest
+sequence wins).
+Saving applies immediately — no restart. Leaving the editor without saving is just closing the window: with
+unsaved changes it asks whether to save them first (Yes saves, No discards, Cancel keeps editing).
+You can also edit the file by hand (tray menu → **Open config file**):
 Chords polls the file once a second and applies a valid file as soon as it changes. While the editor is open
 the reload is deferred, and a file that fails to parse (for example a half-written save) is ignored until it is valid.
 
@@ -253,7 +259,7 @@ Files:
 |---|---|
 | `src/Program.cs` | entry point, single-instance mutex, unhandled-exception safety net |
 | `src/TrayApp.cs` | `NotifyIcon` + context menu, wiring to editor/config |
-| `src/EditorForm.cs` | chord editor dialog (validation, duplicates, live list, Help button / F1) |
+| `src/EditorForm.cs` | chord editor dialog (validation, duplicates, live list, drag-to-sort, Help button / F1) |
 | `src/HelpForm.cs` | scrollable help window reachable from the editor |
 | `src/AppIcon.cs` | single shared application icon (tray + windows) |
 | `src/Expander.cs` | hooks, key-to-character translation, rolling buffer, matcher, worker |
@@ -276,7 +282,8 @@ test.bat     :: 248 headless checks: JSON, sequence and hotkey parsing (incl. ar
                 {token} expansion, matcher, worker pipeline (no hooks, no real input, keyboard state injected),
                 update version comparison, release JSON, allowed download URLs, update.json round trip
 e2e.bat      :: real input: SendInput/clipboard against the harness' own text box, editor/help window smoke checks
-                (shared icon, no overlapping controls, modeless help, update bar layout at normal and minimum size),
+                (shared icon, no overlapping controls, modeless help, update bar layout at normal and minimum size,
+                drag-to-sort: hover over another row reorders, the editors follow the dragged chord, Save keeps the order),
                 then a hook end-to-end run that also verifies live config reload, real Ctrl+H / Ctrl+Down hotkeys
                 and the Ctrl+Shift+Up → 👍 latency through CHORDS_CONFIG_DIR (the real config is never touched),
                 then an update end-to-end run against a local fake release feed: auto-update off leaves the exe

@@ -179,6 +179,51 @@ namespace Chords {
                 Check(false, "update bar: " + ex.Message);
             }
 
+            // 6c) drag to sort: hovering over a row moves the dragged row there, the editors stay on it,
+            //     and Save writes the new order
+            try {
+                using (EditorForm ed = new EditorForm(Config.Default())) {
+                    ed.Show();
+                    Pump(150);
+                    ListBox list = FirstListBox(ed);
+                    Check(list != null && list.AllowDrop, "drag-to-sort: the chord list is a drop target");
+                    if (list != null && list.Items.Count == 2) {
+                        string first = Convert.ToString(list.Items[0]);
+                        string second = Convert.ToString(list.Items[1]);
+
+                        // the drag has picked up row 0 and the pointer is now over row 1
+                        Point screen = list.PointToScreen(new Point(5, list.GetItemRectangle(1).Top + 2));
+                        IDataObject data = new DataObject(EditorForm.DragFormat, 0);
+                        System.Reflection.FieldInfo dragIndex = typeof(EditorForm).GetField("_dragIndex",
+                            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                        dragIndex.SetValue(ed, 0);
+                        Call(ed, "OnListDragOver", list, new DragEventArgs(data, 0, screen.X, screen.Y,
+                            DragDropEffects.Move, DragDropEffects.Move));
+                        Check(Convert.ToString(list.Items[0]) == second && Convert.ToString(list.Items[1]) == first,
+                            "drag-to-sort: hovering over row 1 moves the dragged row there (" +
+                            Convert.ToString(list.Items[0]) + ", " + Convert.ToString(list.Items[1]) + ")");
+                        Check(list.SelectedIndex == 1, "drag-to-sort: the moved row stays selected");
+                        TextBox seq = SequenceBox(ed);
+                        Check(seq != null && seq.Text == first, "drag-to-sort: the editors stay on the dragged chord");
+
+                        Call(ed, "OnListDragDrop", list, new DragEventArgs(data, 0, screen.X, screen.Y,
+                            DragDropEffects.Move, DragDropEffects.Move));
+
+                        ed.MoveRow(0, 5);
+                        Check(Convert.ToString(list.Items[0]) == second,
+                            "drag-to-sort: an out-of-range target leaves the list alone");
+
+                        Call(ed, "OnSave", ed, EventArgs.Empty);
+                        Config saved = ed.Result;
+                        Check(ed.Saved && saved != null && saved.Chords.Count == 2 &&
+                              saved.Chords[0].Sequence == second && saved.Chords[1].Sequence == first,
+                            "drag-to-sort: Save writes the reordered chords to the config");
+                    }
+                }
+            } catch (Exception ex) {
+                Check(false, "drag-to-sort: " + ex.Message);
+            }
+
             // 7) help is modeless: the editor stays usable, and there is only ever one help window
             try {
                 EditorForm ed = new EditorForm(Config.Default());
@@ -295,6 +340,30 @@ namespace Chords {
                 }
             }
             return false;
+        }
+
+        static ListBox FirstListBox(Form f) {
+            foreach (Control c in f.Controls) {
+                ListBox l = c as ListBox;
+                if (l != null) return l;
+            }
+            return null;
+        }
+
+        static TextBox SequenceBox(Form f) {
+            foreach (Control c in f.Controls) {
+                TextBox t = c as TextBox;
+                if (t != null && !t.Multiline) return t;
+            }
+            return null;
+        }
+
+        /// <summary>Calls a private method of the editor, as its own event handlers would.</summary>
+        static void Call(object target, string method, params object[] args) {
+            System.Reflection.MethodInfo m = target.GetType().GetMethod(method,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            if (m == null) throw new MissingMethodException(target.GetType().Name + "." + method);
+            m.Invoke(target, args);
         }
 
         static UpdatePrompt FakeUpdatePrompt(string tag) {

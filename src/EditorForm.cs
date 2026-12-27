@@ -7,11 +7,20 @@ namespace Chords {
     /// <summary>Modal editor: list of sequences on the left, the selected chord on the right.</summary>
     internal sealed class EditorForm : Form {
         readonly List<Chord> _items = new List<Chord>();
+        readonly List<Chord> _original = new List<Chord>();   // as loaded: what "unchanged" means
         readonly bool _caseSensitive;
 
         int _current = -1;
         bool _loading;
         HelpForm _helpForm;
+
+        // Drag-to-sort state (see the drag handlers below)
+        int _dragIndex = -1;       // row the mouse went down on, then the row being dragged
+        int _dragFrom = -1;        // where that row started
+        Point _dragStart;
+        Point _dragPoint;          // last pointer position over the list, in list coordinates
+        Chord[] _dragOrder;        // the order before the drag, put back if the drag is cancelled
+        Timer _dragScroll;         // scrolls the list while the pointer rests at its top or bottom edge
 
         ListBox _list;
         TextBox _seq;
@@ -21,7 +30,6 @@ namespace Chords {
         Button _remove;
         Button _help;
         Button _save;
-        Button _cancel;
         Label _status;
 
         // Update bar (hidden until a newer release is known), see ShowUpdate below
@@ -45,7 +53,10 @@ namespace Chords {
         public EditorForm(Config config, UpdatePrompt update) {
             _caseSensitive = config != null && config.CaseSensitive;
             if (config != null && config.Chords != null) {
-                for (int i = 0; i < config.Chords.Count; i++) _items.Add(config.Chords[i].Clone());
+                for (int i = 0; i < config.Chords.Count; i++) {
+                    _items.Add(config.Chords[i].Clone());
+                    _original.Add(config.Chords[i].Clone());
+                }
             }
 
             BuildUi();
@@ -88,6 +99,16 @@ namespace Chords {
             _list.IntegralHeight = false;
             _list.HorizontalScrollbar = true;
             _list.SelectedIndexChanged += OnSelectionChanged;
+            _list.AllowDrop = true;                 // rows can be dragged to sort them
+            _list.MouseDown += OnListMouseDown;
+            _list.MouseUp += OnListMouseUp;
+            _list.MouseMove += OnListMouseMove;
+            _list.DragOver += OnListDragOver;
+            _list.DragDrop += OnListDragDrop;
+
+            _dragScroll = new Timer();
+            _dragScroll.Interval = DragScrollMs;
+            _dragScroll.Tick += OnDragScrollTick;
 
             _add = new Button();
             _add.Text = "Add";
@@ -155,27 +176,19 @@ namespace Chords {
 
             _status = new Label();
             _status.Location = new Point(12, 428);
-            _status.Size = new Size(548, 20);
+            _status.Size = new Size(656, 20);
             _status.ForeColor = Color.Firebrick;
             _status.AutoEllipsis = true;
             _status.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
 
             _save = new Button();
             _save.Text = "Save";
-            _save.Location = new Point(584, 420);
+            _save.Location = new Point(680, 420);
             _save.Size = new Size(88, 28);
             _save.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             _save.Click += OnSave;
 
-            _cancel = new Button();
-            _cancel.Text = "Cancel";
-            _cancel.Location = new Point(680, 420);
-            _cancel.Size = new Size(88, 28);
-            _cancel.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-            _cancel.DialogResult = DialogResult.Cancel;
-            _cancel.Click += OnCancelClick;
-
-            // The update bar sits under the Save/Cancel row once the window has been grown for it
+            // The update bar sits under the Save row once the window has been grown for it
             // (SetUpdateBarVisible); its controls are created now so the form's DPI scaling covers them.
             _updateBar = new Panel();
             _updateBar.Location = new Point(12, 464);
@@ -208,13 +221,12 @@ namespace Chords {
             _updateBar.Controls.AddRange(new Control[] { _updateLabel, _updateNow, _updateAuto, _updateIgnore });
 
             AcceptButton = _save;
-            CancelButton = _cancel;
 
-            _bottomRow = new Control[] { _add, _remove, _help, l3, _mode, _status, _save, _cancel };
+            _bottomRow = new Control[] { _add, _remove, _help, l3, _mode, _status, _save };
             _stretching = new Control[] { _list, _rep };
 
             Controls.AddRange(new Control[] {
-                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _save, _cancel, _updateBar
+                _list, _add, _remove, _help, l1, _seq, l2, _rep, l3, _mode, _status, _save, _updateBar
             });
         }
 
@@ -314,6 +326,170 @@ namespace Chords {
                 LoadEditors(next);
                 _status.Text = "";
             }
+        }
+
+        // ------------------------------------------------------------------ drag to sort
+
+        // Rows are reordered live while the mouse button is held down: the row under the pointer
+        // becomes the slot of the dragged chord, so the list always shows the order that a drop
+        // would save. Esc (or dropping outside the list) puts the rows back the way they were.
+        internal const string DragFormat = "Chords.ChordRow";
+        const int DragScrollMs = 80;
+
+        void OnListMouseDown(object sender, MouseEventArgs e) {
+            _dragIndex = -1;
+            _dragOrder = null;
+            if (e.Button != MouseButtons.Left || _items.Count < 2) return;
+            int i = _list.IndexFromPoint(e.Location);
+            if (i == ListBox.NoMatches) return;     // a click in the empty space below the rows
+            _dragIndex = i;
+            _dragStart = e.Location;
+        }
+
+        void OnListMouseUp(object sender, MouseEventArgs e) {
+            _dragIndex = -1;
+        }
+
+        void OnListMouseMove(object sender, MouseEventArgs e) {
+            if (_dragIndex < 0 || e.Button != MouseButtons.Left) return;
+            if (_dragIndex >= _items.Count) { _dragIndex = -1; return; }
+            Size threshold = SystemInformation.DragSize;    // a click with a shaky hand is not a drag
+            if (Math.Abs(e.X - _dragStart.X) < threshold.Width &&
+                Math.Abs(e.Y - _dragStart.Y) < threshold.Height) return;
+
+            int from = _dragIndex;
+            EnsureCurrent(from);                // the editors show the chord that is being dragged
+            _dragFrom = from;
+            _dragOrder = _items.ToArray();
+            DragDropEffects effect = _list.DoDragDrop(new DataObject(DragFormat, from), DragDropEffects.Move);
+            Chord[] before = _dragOrder;
+            _dragOrder = null;
+            _dragIndex = -1;
+            _dragScroll.Stop();
+            if (effect == DragDropEffects.None) RestoreOrder(before);
+        }
+
+        void OnListDragOver(object sender, DragEventArgs e) {
+            if (!DragFromList(e)) {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+            e.Effect = DragDropEffects.Move;
+            Point p = _list.PointToClient(new Point(e.X, e.Y));
+            _dragPoint = p;
+            DragTo(p);
+            // Near the top or bottom edge the list keeps scrolling a row at a time until the
+            // pointer leaves the edge or the list reaches its end.
+            if (ScrollStep(p) != 0) {
+                if (!_dragScroll.Enabled) _dragScroll.Start();
+            } else {
+                _dragScroll.Stop();
+            }
+        }
+
+        void OnListDragDrop(object sender, DragEventArgs e) {
+            _dragScroll.Stop();
+            if (!DragFromList(e)) {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+            e.Effect = DragDropEffects.Move;
+            DragTo(_list.PointToClient(new Point(e.X, e.Y)));
+            _dragIndex = -1;
+            _dragOrder = null;
+            _status.Text = "";
+        }
+
+        void OnDragScrollTick(object sender, EventArgs e) {
+            if (_dragIndex < 0) { _dragScroll.Stop(); return; }
+            int step = ScrollStep(_dragPoint);
+            if (step == 0 || !ScrollList(step)) { _dragScroll.Stop(); return; }
+            DragTo(_dragPoint);
+        }
+
+        bool DragFromList(DragEventArgs e) {
+            return _dragIndex >= 0 && e.Data != null && e.Data.GetDataPresent(DragFormat);
+        }
+
+        /// <summary>Moves the dragged row to the row under the pointer (or the nearest visible one).</summary>
+        void DragTo(Point p) {
+            if (_dragIndex < 0 || _items.Count == 0) return;
+            int to = _list.IndexFromPoint(p);
+            if (to == ListBox.NoMatches) to = NearestVisibleRow(p);
+            if (to != _dragIndex) MoveRow(_dragIndex, to);
+        }
+
+        /// <summary>The row to use for a pointer that is past the last visible row or above the first.</summary>
+        int NearestVisibleRow(Point p) {
+            int first = Math.Min(_list.TopIndex, _items.Count - 1);
+            if (p.Y < _list.GetItemRectangle(first).Top) return first;
+            int last = first;
+            for (int i = first; i < _items.Count; i++) {
+                if (_list.GetItemRectangle(i).Top >= _list.ClientSize.Height) break;
+                last = i;
+            }
+            return last;
+        }
+
+        /// <summary>One scroll step for a pointer in the top (-1) or bottom (+1) edge band, else 0.</summary>
+        int ScrollStep(Point p) {
+            int band = Math.Max(16, _list.Font.Height);
+            if (p.Y < band) return -1;
+            if (p.Y >= _list.ClientSize.Height - band) return 1;
+            return 0;
+        }
+
+        bool ScrollList(int step) {
+            int top = _list.TopIndex;
+            int next = top + step;
+            if (next < 0) return false;
+            _list.TopIndex = next;              // the setter clamps to the last page
+            return _list.TopIndex != top;       // false once the list cannot scroll further
+        }
+
+        /// <summary>
+        /// Moves row <paramref name="from"/> to position <paramref name="to"/> in the list and in
+        /// the model. The editors keep editing the same chord, which is the row that moved.
+        /// Out-of-range indices are ignored.
+        /// </summary>
+        internal void MoveRow(int from, int to) {
+            if (from == to || from < 0 || to < 0 || from >= _items.Count || to >= _items.Count) return;
+            Chord c = _items[from];
+            _items.RemoveAt(from);
+            _items.Insert(to, c);
+
+            _loading = true;
+            _list.Items.RemoveAt(from);
+            _list.Items.Insert(to, Display(c));
+            _dragIndex = to;
+            _current = to;
+            _list.SelectedIndex = to;
+            _loading = false;
+        }
+
+        /// <summary>Selects a row the way a click would, without raising the selection event.</summary>
+        void EnsureCurrent(int index) {
+            if (_current == index || index < 0 || index >= _items.Count) return;
+            _current = index;
+            _loading = true;
+            _list.SelectedIndex = index;
+            _loading = false;
+            LoadEditors(index);
+            _status.Text = "";
+        }
+
+        /// <summary>Puts the rows back the way they were before a cancelled drag.</summary>
+        void RestoreOrder(Chord[] order) {
+            if (order == null || order.Length != _items.Count) return;
+            _items.Clear();
+            _items.AddRange(order);
+            FillList();
+            int index = Math.Max(0, Math.Min(_dragFrom, _items.Count - 1));
+            _current = index;
+            _loading = true;
+            _list.SelectedIndex = index;
+            _loading = false;
+            LoadEditors(index);
         }
 
         // ------------------------------------------------------------------ editing
@@ -445,16 +621,24 @@ namespace Chords {
             return _helpForm;
         }
 
-        // ------------------------------------------------------------------ save / cancel
+        // ------------------------------------------------------------------ save / close
 
         void OnSave(object sender, EventArgs e) {
+            if (TrySave()) Close();
+        }
+
+        /// <summary>
+        /// Validates every chord and, if all of them pass, stores the result in Result and marks
+        /// the editor Saved. Returns false (after telling the user what is wrong) otherwise.
+        /// </summary>
+        bool TrySave() {
             // Validate every chord.
             for (int i = 0; i < _items.Count; i++) {
                 Chord c = _items[i];
                 c.Compile();
                 if (c.Error != null) {
                     Fail(i, "Row " + (i + 1) + " (" + Display(c) + "): " + c.Error + ".");
-                    return;
+                    return false;
                 }
             }
             // Reject duplicates that would make one of the two unreachable.
@@ -469,7 +653,7 @@ namespace Chords {
                     else same = a.TerminatorVk == b.TerminatorVk && string.Equals(a.TriggerChars, b.TriggerChars, cmp);
                     if (same) {
                         Fail(i, "Row " + (i + 1) + " has the same sequence as row " + (j + 1) + " (" + Display(a) + ").");
-                        return;
+                        return false;
                     }
                 }
             }
@@ -480,12 +664,40 @@ namespace Chords {
             cfg.Compile();
             Result = cfg;
             Saved = true;
-            Close();
+            return true;
         }
 
-        void OnCancelClick(object sender, EventArgs e) {
-            Saved = false;
-            Close();
+        /// <summary>True when the chords differ from the ones the editor was opened with.</summary>
+        bool IsDirty() {
+            if (_items.Count != _original.Count) return true;
+            for (int i = 0; i < _items.Count; i++) {
+                Chord a = _items[i];
+                Chord b = _original[i];
+                if (a.Sequence != b.Sequence || a.Replacement != b.Replacement || a.Mode != b.Mode) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// There is no Cancel button: closing the window is how you leave the editor. With unsaved
+        /// changes it asks first — Save discards nothing, No throws the edits away, Cancel (or the
+        /// X of the question box) keeps editing. A failed save keeps the editor open on the bad row.
+        /// </summary>
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            if (!Saved && e.CloseReason == CloseReason.UserClosing && IsDirty()) {
+                DialogResult r = MessageBox.Show(this,
+                    "Save your changes?", "Chords",
+                    MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+                if (r == DialogResult.Cancel) {
+                    e.Cancel = true;
+                    return;
+                }
+                if (r == DialogResult.Yes && !TrySave()) {
+                    e.Cancel = true;
+                    return;
+                }
+            }
+            base.OnFormClosing(e);
         }
 
         void Fail(int index, string message) {
@@ -501,6 +713,11 @@ namespace Chords {
         }
 
         protected override void Dispose(bool disposing) {
+            if (disposing && _dragScroll != null) {
+                _dragScroll.Stop();
+                _dragScroll.Dispose();
+                _dragScroll = null;
+            }
             if (disposing && _helpForm != null) {
                 try {
                     HelpForm h = _helpForm;
