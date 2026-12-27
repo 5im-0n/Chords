@@ -77,7 +77,7 @@ namespace Chords {
         // ------------------------------------------------------------------ UI
 
         void BuildUi() {
-            Text = "Chords " + AppVersion.Display + " \u2014 chords";
+            Text = "Chords " + AppVersion.Display;
             Font = new Font("Segoe UI", 9F);
             Icon = AppIcon.Get();               // same picture as the tray icon
             KeyPreview = true;
